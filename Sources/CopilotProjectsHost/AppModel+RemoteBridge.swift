@@ -277,6 +277,7 @@ extension AppModel {
         parentSessionId: String? = nil,
         model: RemoteModelSelection? = nil,
         workingDirectory: String? = nil,
+        requiresWorktree: Bool = false,
         now: Date = Date()
     ) -> RemoteSessionCreationOutcome {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -302,6 +303,7 @@ extension AppModel {
             parentSessionId: parentSessionId,
             model: model,
             workingDirectory: workingDirectory,
+            requiresWorktree: requiresWorktree,
             now: now
         )
     }
@@ -388,6 +390,7 @@ extension AppModel {
         parentSessionId: String? = nil,
         model: RemoteModelSelection? = nil,
         workingDirectory: String? = nil,
+        requiresWorktree: Bool = false,
         now: Date
     ) -> RemoteSessionCreationOutcome {
         // A failed startup load leaves the in-memory workspace empty, so neither
@@ -408,7 +411,8 @@ extension AppModel {
             initialPrompt: request.pullRequestURL == nil ? initialPrompt : nil,
             pullRequestURL: request.pullRequestURL,
             hostId: normalizedRequestedHostId,
-            model: model
+            model: model,
+            worktree: requiresWorktree ? workingDirectory : nil
         )
         let creationRecord: SessionCreationRecord?
         do {
@@ -521,12 +525,13 @@ extension AppModel {
         let cwd: String
         switch placement {
         case .remote:
-            if resolvedHost.isLocal {
-                // Local automation inherits the caller's directory; otherwise the default.
-                var isDirectory: ObjCBool = false
-                if let workingDirectory, workingDirectory.hasPrefix("/"), workingDirectory != "/",
-                   FileManager.default.fileExists(atPath: workingDirectory, isDirectory: &isDirectory),
-                   isDirectory.boolValue {
+            if requiresWorktree {
+                guard let workingDirectory, workingDirectory.hasPrefix("/"), workingDirectory != "/",
+                      !workingDirectory.utf8.contains(0),
+                      !resolvedHost.isLocal || Self.canEnterLocalDirectory(workingDirectory) else { return .invalid }
+                cwd = workingDirectory
+            } else if resolvedHost.isLocal {
+                if let workingDirectory, Self.canEnterLocalDirectory(workingDirectory) {
                     cwd = workingDirectory
                 } else {
                     guard let repos = remoteReposDirectory() else { return .invalid }
@@ -592,7 +597,8 @@ extension AppModel {
             executable: copilotExecutable,
             initialPrompt: initialPrompt,
             resumeRecordedSession: isPlainCreate,
-            model: model
+            model: model,
+            requiresWorktree: requiresWorktree
         )
         // Like Start Session in the app, never keep a tab whose terminal didn't
         // start; nothing is recorded, so nothing was created.
@@ -603,6 +609,7 @@ extension AppModel {
             projects[pi].selectedSessionId = previousSelection
             return .unavailable
         }
+
         refreshSelectedTranscriptController()
 
         // Launch remains before persistence so a saved session cannot be stranded
@@ -622,6 +629,13 @@ extension AppModel {
             projectId: request.projectId,
             sessionId: sessionId
         ))
+    }
+
+    private static func canEnterLocalDirectory(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return path.hasPrefix("/") && path != "/" && !path.utf8.contains(0)
+            && FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+            && isDirectory.boolValue && access(path, X_OK) == 0
     }
 
     private func persistRemoteCreation(

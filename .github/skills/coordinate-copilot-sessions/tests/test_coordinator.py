@@ -378,25 +378,50 @@ class CoordinatorTests(unittest.TestCase):
             self.assertNotIn("--parent-session", seen_cmds[0])
             self.assertNotIn("--no-parent", seen_cmds[0])
 
-    def test_launch_session_runs_from_local_worktree(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+    def test_launch_batch_sends_assigned_worktree_over_forwarded_socket(self) -> None:
+        with tempfile.TemporaryDirectory(dir=".") as tmp, socket.socket(socket.AF_UNIX) as server:
             prompt_path = Path(tmp) / "p.md"
             prompt_path.write_text("Child task prompt", encoding="utf-8")
-            launches: list[str | None] = []
+            sock_path = str(Path(tmp) / "control.sock")
+            server.bind(sock_path)
+            server.listen()
+            received: list[dict[str, object]] = []
+            replies = [
+                b'{"ok":true,"code":"created","text":"S-CHILD"}\n',
+                b'{"ok":false,"error":"unknown command"}\n',
+            ]
 
-            def fake_cli(args: list[str], cwd: "str | None" = None) -> str:
-                launches.append(cwd)
-                return "S-CHILD"
+            def serve() -> None:
+                for reply in replies:
+                    conn, _ = server.accept()
+                    with conn, conn.makefile("rb") as stream:
+                        received.append(json.loads(stream.readline()))
+                        conn.sendall(reply)
 
-            def launch(**kwargs: object) -> dict[str, object]:
-                return coordinator.launch_session_and_wait(
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            env = {"COPILOT_PROJECTS_SOCKET": sock_path, "COPILOT_PROJECTS_SESSION": "PARENT"}
+            request_id = str(uuid.uuid4())
+            remote = "/remote/work trees/O'Neil"
+            cli = mock.Mock(return_value="Proj/Child  running  S-CHILD")
+            results = coordinator.launch_batch(
+                project_id="P1", env=env, cli_runner=cli,
+                items=[{"title": "Child", "prompt_file": str(prompt_path), "request_id": request_id,
+                        "worktree": remote, "host": "devbox"}],
+            )
+            self.assertEqual(results[0]["worktree"], remote)
+            self.assertEqual(received[0], {
+                "command": "new-copilot-session-in-worktree", "requestId": request_id,
+                "projectId": "P1", "title": "Child", "prompt": "Child task prompt",
+                "hostId": "devbox", "cwd": remote, "parentSessionId": "PARENT",
+            })
+            with self.assertRaisesRegex(coordinator.CoordinatorError, "unknown command"):
+                coordinator.launch_session_and_wait(
                     project_id="P1", title="Child", prompt_file=prompt_path,
-                    wait_running=False, env={}, cli_runner=fake_cli, **kwargs,
+                    env=env, cli_runner=cli, worktree=str(Path(tmp).absolute()), host="local",
                 )
-
-            self.assertEqual(launch(worktree=tmp)["worktree"], tmp)
-            self.assertEqual(launch(worktree="/remote/only", host="devbox")["worktree"], "/remote/only")
-            self.assertEqual(launches, [tmp, None])
+            thread.join(timeout=2)
+            cli.assert_called_once_with(["list-status"])
 
     def test_launch_session_explicit_parent_and_legacy_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

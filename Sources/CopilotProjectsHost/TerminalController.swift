@@ -173,7 +173,8 @@ final class TerminalController: NSObject, ProcessTerminalViewDelegate {
          remoteHost: RemoteHostInfo? = nil,
          remoteWrapperExecutable: String? = Paths.remoteCopilotWrapperExecutable,
          kittyImageDiskStore: RemoteKittyImageDiskStore = .shared,
-         view: ProjectsTerminalView? = nil) {
+         view: ProjectsTerminalView? = nil,
+         requiresWorktree: Bool = false) {
         self.sessionId = sessionId
         self.startingPrompt = launchCopilotInitialPrompt
         self.terminalView = view ?? ProjectsTerminalView(
@@ -226,7 +227,8 @@ final class TerminalController: NSObject, ProcessTerminalViewDelegate {
                        launchCopilotInitialPrompt: launchCopilotInitialPrompt,
                        launchCopilotModel: launchCopilotModel,
                        remoteHost: remoteHost,
-                       remoteWrapperExecutable: remoteWrapperExecutable)
+                       remoteWrapperExecutable: remoteWrapperExecutable,
+                       requiresWorktree: requiresWorktree)
         }
         launch?()
     }
@@ -271,7 +273,8 @@ final class TerminalController: NSObject, ProcessTerminalViewDelegate {
                        launchCopilotInitialPrompt: String? = nil,
                        launchCopilotModel: RemoteModelSelection? = nil,
                        remoteHost: RemoteHostInfo? = nil,
-                       remoteWrapperExecutable: String? = Paths.remoteCopilotWrapperExecutable) {
+                       remoteWrapperExecutable: String? = Paths.remoteCopilotWrapperExecutable,
+                       requiresWorktree: Bool = false) {
         let processEnv = ProcessInfo.processInfo.environment
         let shell = processEnv["SHELL"] ?? "/bin/zsh"
         let shellName = (shell as NSString).lastPathComponent
@@ -295,7 +298,7 @@ final class TerminalController: NSObject, ProcessTerminalViewDelegate {
         let remoteWrapper = launchCopilotExecutable ?? remoteWrapperExecutable
         if let remoteHost, !remoteHost.isLocal {
             var isDir: ObjCBool = false
-            if !FileManager.default.fileExists(atPath: localProcessDir, isDirectory: &isDir) || !isDir.boolValue {
+            if requiresWorktree || !FileManager.default.fileExists(atPath: localProcessDir, isDirectory: &isDir) || !isDir.boolValue {
                 localProcessDir = Paths.defaultStartupDir
             }
             env["COPILOT_PROJECTS_REMOTE_HOST"] = remoteHost.id
@@ -326,7 +329,11 @@ final class TerminalController: NSObject, ProcessTerminalViewDelegate {
                     initialPrompt: launchCopilotInitialPrompt,
                     model: launchCopilotModel
                 )
-                let command = Self.profiledCopilotCommand(wrapper, arguments: arguments)
+                var command = Self.profiledCopilotCommand(wrapper, arguments: arguments)
+                if requiresWorktree {
+                    let checked = Self.worktreeLaunchCommand(command, cwd: dir, sshTarget: target)
+                    command = "/bin/sh -c \(Self.shellSingleQuote(checked))"
+                }
                 let postExit = (launchCopilotExecutable != nil || validCopilotSessionId != nil)
                     ? "; run \(sshShell)" : ""
                 script = "\(retry)run \(command)\(postExit)"
@@ -343,7 +350,8 @@ final class TerminalController: NSObject, ProcessTerminalViewDelegate {
                 resumeCopilotExecutable: launchCopilotExecutable ?? Paths.copilotExecutable,
                 launchCopilotExecutable: launchCopilotExecutable,
                 launchCopilotInitialPrompt: launchCopilotInitialPrompt,
-                launchCopilotModel: launchCopilotModel
+                launchCopilotModel: launchCopilotModel,
+                worktree: requiresWorktree ? dir : nil
             )
         }
 
@@ -525,7 +533,8 @@ final class TerminalController: NSObject, ProcessTerminalViewDelegate {
         resumeCopilotExecutable: String? = nil,
         launchCopilotExecutable: String?,
         launchCopilotInitialPrompt: String? = nil,
-        launchCopilotModel: RemoteModelSelection? = nil
+        launchCopilotModel: RemoteModelSelection? = nil,
+        worktree: String? = nil
     ) -> [String] {
         if let cid = copilotSessionId, isSafeSessionId(cid) {
             // Quote the shell path (spaces/apostrophes) and warn — without blocking
@@ -538,14 +547,24 @@ final class TerminalController: NSObject, ProcessTerminalViewDelegate {
             return [shell, "-l", "-c", "\(resume); exec \(shellSingleQuote(shell)) -l"]
         }
         if let executable = launchCopilotExecutable, !executable.isEmpty {
-            return [shell, "-l", "-c", launchCommand(
+            let launch = launchCommand(
                 executable: executable,
                 shell: shell,
                 initialPrompt: launchCopilotInitialPrompt,
                 model: launchCopilotModel
-            )]
+            )
+            return [shell, "-l", "-c", worktree.map { worktreeLaunchCommand(launch, cwd: $0) } ?? launch]
         }
         return [shell, "-l"]
+    }
+
+    nonisolated static func worktreeLaunchCommand(_ command: String, cwd: String, sshTarget: String? = nil) -> String {
+        // SwiftTerm's PTY can ignore a failed chdir. On SSH the wrapper owns Copilot's
+        // launch, so check the directory on the same host before invoking it.
+        let enter = "cd -- \(shellSingleQuote(cwd))"
+        guard let sshTarget else { return "\(enter) || exit 1; \(command)" }
+        return "/usr/bin/ssh -T -o ConnectTimeout=5 -o ClearAllForwardings=yes -o RemoteCommand=none -- "
+            + "\(shellSingleQuote(sshTarget)) \(shellSingleQuote(enter)) && exec \(command)"
     }
 
     /// Copilot's own launch flags for a model chosen when the session is created. Each

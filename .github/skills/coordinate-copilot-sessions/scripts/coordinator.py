@@ -5,7 +5,6 @@ parallel Copilot Projects sessions without doing track work in the coordinator."
 from __future__ import annotations
 
 import argparse
-import functools
 import json
 import os
 import re
@@ -180,12 +179,9 @@ def filter_status(
     raise CoordinatorError(f"project or session {needle!r} not found")
 
 
-def run_cli(args: list[str], cwd: str | None = None) -> str:
-    binary = app_binary()
-    if cwd is not None and os.path.dirname(binary):
-        binary = os.path.abspath(binary)
-    cmd = [binary, *args]
-    proc = subprocess.run(cmd, text=True, capture_output=True, check=False, cwd=cwd)
+def run_cli(args: list[str]) -> str:
+    cmd = [app_binary(), *args]
+    proc = subprocess.run(cmd, text=True, capture_output=True, check=False)
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
         raise CoordinatorError(f"copilot-projects {' '.join(args)} failed: {err}")
@@ -291,16 +287,11 @@ def launch_session_and_wait(
     no_parent: bool = False,
     host: str | None = None,
     env: dict[str, str] | None = None,
-    cli_runner: Callable[..., str] = run_cli,
+    cli_runner: Callable[[list[str]], str] = run_cli,
     sleep_fn: Callable[[float], None] = time.sleep,
     worktree: str | None = None,
 ) -> dict[str, object]:
-    read_prompt_file(prompt_file)
-    # A local child starts where new-copilot-session runs. SSH hosts use their own
-    # default directory, so a worktree that is not on this machine is only recorded.
-    launch_cli = cli_runner
-    if worktree and Path(worktree).is_dir():
-        launch_cli = functools.partial(cli_runner, cwd=worktree)
+    prompt = read_prompt_file(prompt_file)
     environment = env if env is not None else os.environ
     effective_parent = (
         None
@@ -328,18 +319,23 @@ def launch_session_and_wait(
     elif (parent_session_id or "").strip() and effective_parent is not None:
         parent_args = ["--parent-session", effective_parent]
 
-    try:
-        session_id = launch_cli([*base_cmd, *parent_args]).strip()
-    except CoordinatorError as exc:
-        # Older copilot-projects binaries predate parent-session support altogether
-        # (--parent-session, --no-parent, and COPILOT_PROJECTS_SESSION) and fail
-        # argument parsing with "unexpected --parent-session" / "unexpected --no-parent".
-        # Intentionally fall back to launching without the flag so coordinator workflows
-        # keep working before the updated app binary is installed, while still recording
-        # the coordinator-side effective_parent in the returned launch metadata.
-        if not parent_args or not _is_unsupported_parent_flag_error(exc):
-            raise
-        session_id = launch_cli(base_cmd).strip()
+    if worktree is not None:
+        # The SSH forwarder's CLI need not know about worktrees. Use its socket
+        # directly and never downgrade to a launch that could ignore the assignment.
+        response = send_control_request(
+            {"command": "new-copilot-session-in-worktree", "projectId": project_id,
+             "requestId": req_uuid, "title": title, "prompt": prompt, "cwd": worktree,
+             "hostId": host, "parentSessionId": effective_parent},
+            socket_path=control_socket_path(environment),
+        )
+        session_id = str(response.get("text") or "").strip()
+    else:
+        try:
+            session_id = cli_runner([*base_cmd, *parent_args]).strip()
+        except CoordinatorError as exc:
+            if not parent_args or not _is_unsupported_parent_flag_error(exc):
+                raise
+            session_id = cli_runner(base_cmd).strip()
     if not session_id:
         raise CoordinatorError("new-copilot-session returned an empty session ID")
 
@@ -389,8 +385,8 @@ def launch_session_and_wait(
         "status": observed_status,
         "startup_seconds": elapsed,
     }
-    if worktree:
-        result["worktree"] = str(worktree)
+    if worktree is not None:
+        result["worktree"] = worktree
     return result
 
 
@@ -449,7 +445,7 @@ def launch_batch(
             env=env,
             cli_runner=cli_runner,
             sleep_fn=sleep_fn,
-            worktree=str(item.get("worktree") or "").strip() or None,
+            worktree=str(item["worktree"]) if item.get("worktree") is not None else None,
         )
         results.append(res)
     return results
@@ -533,7 +529,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_launch.add_argument("--prompt-file", required=True, help="Path to <=8192B UTF-8 prompt.")
     p_launch.add_argument("--request-id", help="Optional UUID request ID.")
     p_launch.add_argument("--host", help="Optional SSH host override.")
-    p_launch.add_argument("--worktree", help="Local directory the session starts in.")
+    p_launch.add_argument("--worktree", help="Absolute worktree path on the execution host.")
     p_launch.add_argument(
         "--no-wait",
         action="store_true",

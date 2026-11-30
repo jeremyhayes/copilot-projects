@@ -506,11 +506,15 @@ copilot-projects new-copilot-session --project <id> \
 
 It launches Copilot with the file's contents (UTF-8, at most 8 KiB, not blank, and with
 no control characters other than line breaks and tabs) as the starting
-prompt, then prints the session id. Local sessions start in the directory the command runs from. If the app cannot use
-that directory, they use `COPILOT_PROJECTS_DEFAULT_DIR` from the app's environment,
-or `~/Repos` when unset; the path must expand to an existing absolute directory. The app must inherit the variable at launch; an rc
-export does not affect an already-running app or Finder/Dock launches. The request id
-is the session id, so retries are idempotent while the app remembers the request
+prompt, then prints the session id. A local session uses a usable local caller directory.
+Otherwise it uses `COPILOT_PROJECTS_DEFAULT_DIR` from the app's environment, or
+`~/Repos` when unset. The path must expand to an existing absolute directory.
+The app must inherit the variable at launch; an rc export does not affect an
+already-running app or Finder/Dock launches. An SSH caller's implicit directory
+is not used on the Mac. A remote session starts in its configured host directory.
+To assign a worktree on either host, use the [session coordinator](.github/skills/coordinate-copilot-sessions/references/launch.md).
+
+The request id is the session id, so retries are idempotent while the app remembers the request
 (about a week, and its 512 most recent requests): replaying the same id and prompt prints the existing session, a
 different prompt or project exits 3 (conflict), and an id whose session has since
 ended exits 4 (gone, not recreated). Exit 5 means

@@ -62,4 +62,6 @@ python3 "$SKILL_DIR/scripts/coordinator.py" launch-batch \
 ]
 ```
 
-A child on the Mac starts in the directory that `new-copilot-session` runs from. With `--worktree` (or a manifest `worktree`), the coordinator runs it from that worktree when it exists on this machine; otherwise the child inherits the coordinator's directory. A child on an SSH host uses the host's default directory. Apps and CLIs older than this change ignore the directory and use the default.
+Pass an absolute path on the child's execution host with `--worktree` or the manifest's `worktree`. The coordinator sends it through the app's control socket, including from an SSH tab. The app rejects an invalid local path, and the SSH launch checks the path on the selected host before running the Copilot wrapper. An app that does not support worktree assignments rejects the request rather than launching in its default directory.
+
+Reuse the same worktree and request ID on a retry. A different worktree conflicts, even if the original directory no longer exists. Without an assignment, a child on the Mac uses the caller's directory if the caller is local and the path is usable. Otherwise the child uses its execution host's default directory.

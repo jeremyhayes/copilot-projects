@@ -611,6 +611,7 @@ final class ProtocolContractTests: XCTestCase {
             id: "woodhaven",
             displayName: "woodhaven",
             sshTarget: "root@woodhaven.thefergies.com",
+            defaultCwd: "/srv/default",
             isLocal: false
         )
         let devbox = RemoteHostInfo(
@@ -644,6 +645,21 @@ final class ProtocolContractTests: XCTestCase {
             requestId: req1, projectId: "p1", kind: .copilot, initialPrompt: "Review PR"
         ))
         guard case .created = out1 else { return XCTFail("Expected created, got \(out1)") }
+        XCTAssertEqual(model.projects[0].sessions.last?.hostId, "woodhaven")
+
+        var automation = ControlRequest(command: "new-copilot-session")
+        automation.projectId = "p1"
+        automation.requestId = UUID().uuidString
+        automation.prompt = "Review PR"
+        automation.cwd = reposDir.path
+        XCTAssertEqual(model.handle(automation).code, "created")
+        XCTAssertEqual(model.projects[0].sessions.last?.cwd, "/srv/default")
+
+        automation.command = "new-copilot-session-in-worktree"
+        automation.requestId = UUID().uuidString
+        automation.cwd = "/srv/work trees/O'Neil"
+        XCTAssertEqual(model.handle(automation).code, "created")
+        XCTAssertEqual(model.projects[0].sessions.last?.cwd, automation.cwd)
         XCTAssertEqual(model.projects[0].sessions.last?.hostId, "woodhaven")
 
         // 2. Explicit "local" overrides project's defaultHostId and clears stale .remote-host marker

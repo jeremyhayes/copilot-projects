@@ -195,7 +195,8 @@ final class AppModel: ObservableObject {
                     RemoteModelSelection(
                         modelId: $0, reasoningEffort: request.reasoningEffort, contextTier: request.contextTier)
                 },
-                workingDirectory: request.cwd
+                workingDirectory: request.cwd,
+                requiresWorktree: request.command == "new-copilot-session-in-worktree"
             ))
         },
         closeSession: { [unowned self] request in
@@ -1013,7 +1014,8 @@ final class AppModel: ObservableObject {
         copilotExecutable: String? = nil,
         launchCopilotInitialPrompt: String? = nil,
         launchCopilotModel: RemoteModelSelection? = nil,
-        resumeCopilotSessionId: String? = nil
+        resumeCopilotSessionId: String? = nil,
+        requiresWorktree: Bool = false
     ) -> TerminalController? {
         if let c = controllers[sessionId] { return c }
         guard !isTerminating else { return nil }
@@ -1044,7 +1046,8 @@ final class AppModel: ObservableObject {
             launchCopilotModel: launchCopilotModel ?? (copilotExecutable == nil ? nil : savedCopilotModel()),
             remoteHost: resolvedRemoteHost(for: session),
             remoteWrapperExecutable: remoteWrapperExecutable(),
-            kittyImageDiskStore: kittyImageDiskStore
+            kittyImageDiskStore: kittyImageDiskStore,
+            requiresWorktree: requiresWorktree
         )
         c.onTitle = { [weak self] title in self?.updateTitle(sessionId: sessionId, title: title) }
         c.onDirectory = { [weak self] dir in self?.updateCwd(sessionId: sessionId, dir: dir) }
@@ -1877,7 +1880,8 @@ final class AppModel: ObservableObject {
         initialPrompt: String?,
         resumeRecordedSession: Bool = true,
         resumeCopilotSessionId: String? = nil,
-        model: RemoteModelSelection? = nil
+        model: RemoteModelSelection? = nil,
+        requiresWorktree: Bool = false
     ) {
         if let remoteSessionLauncher {
             remoteSessionLauncher(sessionId, executable, initialPrompt)
@@ -1890,7 +1894,8 @@ final class AppModel: ObservableObject {
                 copilotExecutable: executable,
                 launchCopilotInitialPrompt: initialPrompt,
                 launchCopilotModel: model,
-                resumeCopilotSessionId: resumeCopilotSessionId
+                resumeCopilotSessionId: resumeCopilotSessionId,
+                requiresWorktree: requiresWorktree
             )
         }
     }

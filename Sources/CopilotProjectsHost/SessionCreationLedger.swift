@@ -34,7 +34,8 @@ struct SessionCreationRecord: Codable, Equatable, Sendable {
         initialPrompt: String?,
         pullRequestURL: String?,
         hostId: String? = nil,
-        model: RemoteModelSelection? = nil
+        model: RemoteModelSelection? = nil,
+        worktree: String? = nil
     ) -> String {
         var hash = SHA256()
         var fields: [String?] = [
@@ -52,6 +53,7 @@ struct SessionCreationRecord: Codable, Equatable, Sendable {
         if let model {
             fields += ["model", model.modelId, model.reasoningEffort, model.contextTier]
         }
+        if let worktree { fields += [nil, "worktree", worktree] }
         for field in fields {
             guard let field else {
                 hash.update(data: Data([0]))

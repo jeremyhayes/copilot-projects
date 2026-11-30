@@ -289,7 +289,9 @@ public enum CLIMain {
         req.prompt = prompt
         req.title = parsed.flags["title"]
         req.hostId = parsed.flags["host"]
-        req.cwd = FileManager.default.currentDirectoryPath
+        if environment["SSH_CONNECTION", default: ""].isEmpty {
+            req.cwd = FileManager.default.currentDirectoryPath
+        }
         if parsed.flags["no-parent"] == nil {
             let rawParent = (parsed.flags["parent-session"] ?? Env.sessionId(environment))?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
