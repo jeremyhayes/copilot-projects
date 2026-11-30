@@ -263,6 +263,7 @@ extension AppModel {
         prompt: String,
         hostId: String? = nil,
         parentSessionId: String? = nil,
+        workingDirectory: String? = nil,
         now: Date = Date()
     ) -> RemoteSessionCreationOutcome {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -286,6 +287,7 @@ extension AppModel {
             title: title,
             initialPrompt: prompt,
             parentSessionId: parentSessionId,
+            workingDirectory: workingDirectory,
             now: now
         )
     }
@@ -349,6 +351,7 @@ extension AppModel {
     /// Where a created session starts, and whether it takes its project's selection.
     private enum CreatedSessionPlacement {
         /// Remote clients: in the configured startup folder, without stealing Mac selection.
+        /// Local automation starts in the caller's directory when the app can use it.
         case remote
         /// Copilot Pull Requests: like Start Session in the app, in the project's
         /// current folder and selected in its project.
@@ -369,6 +372,7 @@ extension AppModel {
         fingerprintOverride: String? = nil,
         pullRequestKeys: [String]? = nil,
         parentSessionId: String? = nil,
+        workingDirectory: String? = nil,
         now: Date
     ) -> RemoteSessionCreationOutcome {
         // A failed startup load leaves the in-memory workspace empty, so neither
@@ -502,8 +506,16 @@ extension AppModel {
         switch placement {
         case .remote:
             if resolvedHost.isLocal {
-                guard let repos = remoteReposDirectory() else { return .invalid }
-                cwd = repos
+                // Local automation inherits the caller's directory; otherwise the default.
+                var isDirectory: ObjCBool = false
+                if let workingDirectory, workingDirectory.hasPrefix("/"), workingDirectory != "/",
+                   FileManager.default.fileExists(atPath: workingDirectory, isDirectory: &isDirectory),
+                   isDirectory.boolValue {
+                    cwd = workingDirectory
+                } else {
+                    guard let repos = remoteReposDirectory() else { return .invalid }
+                    cwd = repos
+                }
             } else if let folder = resolvedHost.defaultCwd {
                 cwd = folder
             } else {

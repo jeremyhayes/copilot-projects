@@ -378,6 +378,26 @@ class CoordinatorTests(unittest.TestCase):
             self.assertNotIn("--parent-session", seen_cmds[0])
             self.assertNotIn("--no-parent", seen_cmds[0])
 
+    def test_launch_session_runs_from_local_worktree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt_path = Path(tmp) / "p.md"
+            prompt_path.write_text("Child task prompt", encoding="utf-8")
+            launches: list[str | None] = []
+
+            def fake_cli(args: list[str], cwd: "str | None" = None) -> str:
+                launches.append(cwd)
+                return "S-CHILD"
+
+            def launch(**kwargs: object) -> dict[str, object]:
+                return coordinator.launch_session_and_wait(
+                    project_id="P1", title="Child", prompt_file=prompt_path,
+                    wait_running=False, env={}, cli_runner=fake_cli, **kwargs,
+                )
+
+            self.assertEqual(launch(worktree=tmp)["worktree"], tmp)
+            self.assertEqual(launch(worktree="/remote/only", host="devbox")["worktree"], "/remote/only")
+            self.assertEqual(launches, [tmp, None])
+
     def test_launch_session_explicit_parent_and_legacy_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             prompt_path = Path(tmp) / "p.md"

@@ -187,7 +187,8 @@ final class AppModel: ObservableObject {
                 title: request.title ?? "Copilot",
                 prompt: prompt,
                 hostId: request.hostId,
-                parentSessionId: request.parentSessionId
+                parentSessionId: request.parentSessionId,
+                workingDirectory: request.cwd
             ))
         },
         closeSession: { [unowned self] request in

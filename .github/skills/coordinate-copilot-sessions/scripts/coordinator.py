@@ -5,6 +5,7 @@ parallel Copilot Projects sessions without doing track work in the coordinator."
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -179,9 +180,12 @@ def filter_status(
     raise CoordinatorError(f"project or session {needle!r} not found")
 
 
-def run_cli(args: list[str]) -> str:
-    cmd = [app_binary(), *args]
-    proc = subprocess.run(cmd, text=True, capture_output=True, check=False)
+def run_cli(args: list[str], cwd: str | None = None) -> str:
+    binary = app_binary()
+    if cwd is not None and os.path.dirname(binary):
+        binary = os.path.abspath(binary)
+    cmd = [binary, *args]
+    proc = subprocess.run(cmd, text=True, capture_output=True, check=False, cwd=cwd)
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
         raise CoordinatorError(f"copilot-projects {' '.join(args)} failed: {err}")
@@ -287,10 +291,16 @@ def launch_session_and_wait(
     no_parent: bool = False,
     host: str | None = None,
     env: dict[str, str] | None = None,
-    cli_runner: Callable[[list[str]], str] = run_cli,
+    cli_runner: Callable[..., str] = run_cli,
     sleep_fn: Callable[[float], None] = time.sleep,
+    worktree: str | None = None,
 ) -> dict[str, object]:
     read_prompt_file(prompt_file)
+    # A local child starts where new-copilot-session runs. SSH hosts use their own
+    # default directory, so a worktree that is not on this machine is only recorded.
+    launch_cli = cli_runner
+    if worktree and Path(worktree).is_dir():
+        launch_cli = functools.partial(cli_runner, cwd=worktree)
     environment = env if env is not None else os.environ
     effective_parent = (
         None
@@ -319,7 +329,7 @@ def launch_session_and_wait(
         parent_args = ["--parent-session", effective_parent]
 
     try:
-        session_id = cli_runner([*base_cmd, *parent_args]).strip()
+        session_id = launch_cli([*base_cmd, *parent_args]).strip()
     except CoordinatorError as exc:
         # Older copilot-projects binaries predate parent-session support altogether
         # (--parent-session, --no-parent, and COPILOT_PROJECTS_SESSION) and fail
@@ -329,7 +339,7 @@ def launch_session_and_wait(
         # the coordinator-side effective_parent in the returned launch metadata.
         if not parent_args or not _is_unsupported_parent_flag_error(exc):
             raise
-        session_id = cli_runner(base_cmd).strip()
+        session_id = launch_cli(base_cmd).strip()
     if not session_id:
         raise CoordinatorError("new-copilot-session returned an empty session ID")
 
@@ -369,7 +379,7 @@ def launch_session_and_wait(
                 )
             sleep_fn(poll_interval_seconds)
 
-    return {
+    result: dict[str, object] = {
         "session_id": session_id,
         "project_id": project_id,
         "parent_session_id": effective_parent,
@@ -379,6 +389,9 @@ def launch_session_and_wait(
         "status": observed_status,
         "startup_seconds": elapsed,
     }
+    if worktree:
+        result["worktree"] = str(worktree)
+    return result
 
 
 def launch_batch(
@@ -436,9 +449,8 @@ def launch_batch(
             env=env,
             cli_runner=cli_runner,
             sleep_fn=sleep_fn,
+            worktree=str(item.get("worktree") or "").strip() or None,
         )
-        if item.get("worktree"):
-            res["worktree"] = str(item["worktree"])
         results.append(res)
     return results
 
@@ -521,6 +533,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_launch.add_argument("--prompt-file", required=True, help="Path to <=8192B UTF-8 prompt.")
     p_launch.add_argument("--request-id", help="Optional UUID request ID.")
     p_launch.add_argument("--host", help="Optional SSH host override.")
+    p_launch.add_argument("--worktree", help="Local directory the session starts in.")
     p_launch.add_argument(
         "--no-wait",
         action="store_true",
@@ -613,6 +626,7 @@ def main(argv: list[str] | None = None) -> int:
                 parent_session_id=args.parent_session,
                 no_parent=args.no_parent,
                 host=args.host,
+                worktree=args.worktree,
             )
             print(json.dumps(res, indent=2))
             return 0

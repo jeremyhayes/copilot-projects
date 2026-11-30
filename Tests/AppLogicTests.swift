@@ -5788,6 +5788,16 @@ final class AppLogicTests: XCTestCase {
         XCTAssertEqual(restarted.handle(request()).code, "gone")
         XCTAssertEqual(restarted.handle(request(prompt: "a different prompt")).code, "conflict")
         XCTAssertEqual(launches.count, 2)
+
+        // A local session inherits the caller's directory; an unusable one keeps the default.
+        let worktree = root.appendingPathComponent("worktree")
+        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+        for (cwd, expected) in [(worktree.path, worktree.path), (root.appendingPathComponent("missing").path, repos.path), ("/", repos.path)] {
+            var inherited = request(id: UUID())
+            inherited.cwd = cwd
+            XCTAssertEqual(restarted.handle(inherited).code, "created")
+            XCTAssertEqual(restarted.project("p1")?.sessions.last?.cwd, expected)
+        }
     }
 
     @MainActor
@@ -7996,6 +8006,7 @@ final class AppLogicTests: XCTestCase {
         XCTAssertEqual(received.last?.title, "Review o/r#1")
         XCTAssertNil(received.last?.sessionId)
         XCTAssertEqual(received.last?.parentSessionId, "calling-session")
+        XCTAssertEqual(received.last?.cwd, FileManager.default.currentDirectoryPath)
 
         XCTAssertEqual(
             CLIMain.run(valid + ["--parent-session", "  explicit-parent  "], environment: environment),

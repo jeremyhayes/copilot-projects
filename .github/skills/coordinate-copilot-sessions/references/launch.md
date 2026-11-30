@@ -42,7 +42,8 @@ Launch one session at a time, waiting for each session to reach `running` in `li
 python3 "$SKILL_DIR/scripts/coordinator.py" launch \
   --project "$PROJECT_ID" \
   --title "Track 1: ..." \
-  --prompt-file "$SESSION_FILES/prompt-1.md"
+  --prompt-file "$SESSION_FILES/prompt-1.md" \
+  --worktree "$WORKTREE"
 
 # Or launch a batch sequentially from a JSON manifest:
 python3 "$SKILL_DIR/scripts/coordinator.py" launch-batch \
@@ -60,3 +61,5 @@ python3 "$SKILL_DIR/scripts/coordinator.py" launch-batch \
   }
 ]
 ```
+
+A child on the Mac starts in the directory that `new-copilot-session` runs from. With `--worktree` (or a manifest `worktree`), the coordinator runs it from that worktree when it exists on this machine; otherwise the child inherits the coordinator's directory. A child on an SSH host uses the host's default directory. Apps and CLIs older than this change ignore the directory and use the default.
