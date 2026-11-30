@@ -3321,6 +3321,30 @@ final class AppLogicTests: XCTestCase {
         XCTAssertNotEqual(process.terminationStatus, 0)
     }
 
+    func testAssignedWorktreeLaunchEntersPhysicalDirectory() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let worktree = root.appendingPathComponent("O'Neil worktree")
+        let nested = worktree.appendingPathComponent("nested")
+        let link = root.appendingPathComponent("link")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: nested)
+
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-f", "-c", TerminalController.worktreeLaunchCommand(
+            "pwd -P", cwd: link.path + "/.."
+        )]
+        process.standardOutput = output
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        let actual = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .newlines)
+        XCTAssertEqual(URL(fileURLWithPath: actual).resolvingSymlinksInPath(), worktree.resolvingSymlinksInPath())
+    }
+
     func testSessionEnvironmentStripsLeakedCopilotVars() {
         // When the app is launched from a Copilot session these leak into its
         // environment; a spawned session's copilot must not inherit them or its

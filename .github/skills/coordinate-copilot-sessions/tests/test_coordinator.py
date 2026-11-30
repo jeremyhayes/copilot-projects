@@ -379,7 +379,7 @@ class CoordinatorTests(unittest.TestCase):
             self.assertNotIn("--no-parent", seen_cmds[0])
 
     def test_launch_batch_sends_assigned_worktree_over_forwarded_socket(self) -> None:
-        with tempfile.TemporaryDirectory(dir=".") as tmp, socket.socket(socket.AF_UNIX) as server:
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNIX) as server:
             prompt_path = Path(tmp) / "p.md"
             prompt_path.write_text("Child task prompt", encoding="utf-8")
             sock_path = str(Path(tmp) / "control.sock")

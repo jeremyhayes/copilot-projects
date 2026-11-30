@@ -561,10 +561,17 @@ final class TerminalController: NSObject, ProcessTerminalViewDelegate {
     nonisolated static func worktreeLaunchCommand(_ command: String, cwd: String, sshTarget: String? = nil) -> String {
         // SwiftTerm's PTY can ignore a failed chdir. On SSH the wrapper owns Copilot's
         // launch, so check the directory on the same host before invoking it.
-        let enter = "cd -- \(shellSingleQuote(cwd))"
-        guard let sshTarget else { return "\(enter) || exit 1; \(command)" }
-        return "/usr/bin/ssh -T -o ConnectTimeout=5 -o ClearAllForwardings=yes -o RemoteCommand=none -- "
-            + "\(shellSingleQuote(sshTarget)) \(shellSingleQuote(enter)) && exec \(command)"
+        if let sshTarget {
+            let enter = "cd -P -- \(shellSingleQuote(cwd))"
+            return "/usr/bin/ssh -T -o ConnectTimeout=5 -o ClearAllForwardings=yes -o RemoteCommand=none -- "
+                + "\(shellSingleQuote(sshTarget)) \(shellSingleQuote(enter)) && exec \(command)"
+        }
+        // Resolve symlink parents before handing the path to the login shell.
+        guard let physicalPath = realpath(cwd, nil) else {
+            return "printf '[Copilot Projects] assigned worktree is unavailable\\n' >&2; exit 1"
+        }
+        defer { free(physicalPath) }
+        return "cd -P -- \(shellSingleQuote(String(cString: physicalPath))) || exit 1; \(command)"
     }
 
     /// Copilot's own launch flags for a model chosen when the session is created. Each
