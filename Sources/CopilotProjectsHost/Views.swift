@@ -974,6 +974,22 @@ struct ScheduleBadge: View, Equatable {
     }
 }
 
+/// Marks a session whose Copilot is in autopilot.
+struct AutopilotBadge: View {
+    var body: some View {
+        Image(systemName: "airplane")
+            .font(.system(size: 8.5, weight: .semibold))
+            .foregroundStyle(.teal)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(Capsule(style: .continuous).fill(Color.teal.opacity(0.16)))
+            .overlay(Capsule(style: .continuous).strokeBorder(Color.teal.opacity(0.38), lineWidth: 0.5))
+            .help("autopilot")
+            .accessibilityIdentifier("session-autopilot-badge")
+    }
+}
+
 struct UnreadBadge: View, Equatable {
     var isMarkedUnread: Bool = false
 
@@ -1844,6 +1860,7 @@ struct SessionRow: View, Equatable {
             && lhs.session.markedUnread == rhs.session.markedUnread
             && lhs.session.hasBackgroundWork == rhs.session.hasBackgroundWork
             && lhs.session.schedules == rhs.session.schedules
+            && lhs.session.inAutopilot == rhs.session.inAutopilot
     }
 
     var showsUnreadIndicator: Bool {
@@ -1878,6 +1895,7 @@ struct SessionRow: View, Equatable {
         if session.isUnread || showsUnreadIndicator { states.append("Unread") }
         if session.hasBackgroundWork { states.append("Background work active") }
         if !session.schedules.isEmpty { states.append("Scheduled work") }
+        if session.inAutopilot { states.append("Autopilot") }
         return states.joined(separator: ", ")
     }
 
@@ -1929,6 +1947,7 @@ struct SessionRow: View, Equatable {
                             || (session.memoryUsageBytes ?? 0) > 0
                             || showsBackgroundBadge
                             || !session.schedules.isEmpty
+                            || session.inAutopilot
                             || showsUnreadIndicator {
                             HStack(spacing: 6) {
                                 if showsRunningElapsed,
@@ -1940,6 +1959,7 @@ struct SessionRow: View, Equatable {
                                 }
                                 if showsBackgroundBadge { BackgroundWorkBadge() }
                                 if !session.schedules.isEmpty { ScheduleBadge(schedules: session.schedules) }
+                                if session.inAutopilot { AutopilotBadge() }
                                 if showsUnreadIndicator {
                                     UnreadBadge(isMarkedUnread: session.markedUnread)
                                 }
