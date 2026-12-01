@@ -289,6 +289,7 @@ def launch_session_and_wait(
     env: dict[str, str] | None = None,
     cli_runner: Callable[[list[str]], str] = run_cli,
     sleep_fn: Callable[[float], None] = time.sleep,
+    worktree: str | None = None,
 ) -> dict[str, object]:
     read_prompt_file(prompt_file)
     environment = env if env is not None else os.environ
@@ -312,6 +313,8 @@ def launch_session_and_wait(
     ]
     if host and host.strip():
         base_cmd.extend(["--host", host.strip()])
+    if worktree:
+        base_cmd.extend(["--cwd", worktree])
     parent_args: list[str] = []
     if no_parent:
         parent_args = ["--no-parent"]
@@ -378,6 +381,7 @@ def launch_session_and_wait(
         "prompt_file": str(Path(prompt_file).resolve()),
         "status": observed_status,
         "startup_seconds": elapsed,
+        **({"worktree": worktree} if worktree else {}),
     }
 
 
@@ -436,9 +440,8 @@ def launch_batch(
             env=env,
             cli_runner=cli_runner,
             sleep_fn=sleep_fn,
+            worktree=str(item.get("worktree") or "").strip() or None,
         )
-        if item.get("worktree"):
-            res["worktree"] = str(item["worktree"])
         results.append(res)
     return results
 
@@ -521,6 +524,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_launch.add_argument("--prompt-file", required=True, help="Path to <=8192B UTF-8 prompt.")
     p_launch.add_argument("--request-id", help="Optional UUID request ID.")
     p_launch.add_argument("--host", help="Optional SSH host override.")
+    p_launch.add_argument("--worktree", help="Absolute directory the session starts in, on its host.")
     p_launch.add_argument(
         "--no-wait",
         action="store_true",
@@ -613,6 +617,7 @@ def main(argv: list[str] | None = None) -> int:
                 parent_session_id=args.parent_session,
                 no_parent=args.no_parent,
                 host=args.host,
+                worktree=args.worktree,
             )
             print(json.dumps(res, indent=2))
             return 0

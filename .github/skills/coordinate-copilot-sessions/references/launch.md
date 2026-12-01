@@ -42,7 +42,8 @@ Launch one session at a time, waiting for each session to reach `running` in `li
 python3 "$SKILL_DIR/scripts/coordinator.py" launch \
   --project "$PROJECT_ID" \
   --title "Track 1: ..." \
-  --prompt-file "$SESSION_FILES/prompt-1.md"
+  --prompt-file "$SESSION_FILES/prompt-1.md" \
+  --worktree "$WORKTREE"
 
 # Or launch a batch sequentially from a JSON manifest:
 python3 "$SKILL_DIR/scripts/coordinator.py" launch-batch \
@@ -60,3 +61,5 @@ python3 "$SKILL_DIR/scripts/coordinator.py" launch-batch \
   }
 ]
 ```
+
+`--worktree` (or a manifest `worktree`) is passed to `new-copilot-session --cwd`, so the child starts in that directory on its execution host. Without it, the child starts in the app's default directory.
