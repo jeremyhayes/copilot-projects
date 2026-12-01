@@ -77,6 +77,14 @@ with a CoreGraphics fallback. The result is a few Swift files instead of hundred
   in its context menu recovers the prompt, including after a restart or a reopened tab.
   Prompts are never retried automatically. New and restored Copilot sessions never pass
   `--allow-all`; tool approvals follow your normal Copilot CLI permission settings.
+- **Prompt templates:** **Copilot Projects ▸ Prompt Templates** saves up to 12 named texts
+  that a session's prompt can start with: open one to change, rename or delete it, or choose
+  **New Template…**. A session started with one is sent the template's text, a blank line and
+  its prompt, and shows the prompt alone as its starting prompt. A template and a prompt share
+  one prompt's 8,192 UTF-8 bytes. **Start with Prompt…** offers the saved templates in a
+  **Template** pop-up and a **Start in autopilot** checkbox; both start unchosen each time.
+  `copilot-projects new-copilot-session --prompt-template <name>` and `--autopilot` do the same
+  from a script; see the README.
 - **Local PR reviews:** choose **Review Pull Request…** from the **+** split button's
   dropdown, paste a GitHub pull request URL, and open a new Copilot CLI session in the
   current project. The session starts with the prompt from **Copilot Projects ▸ Pull

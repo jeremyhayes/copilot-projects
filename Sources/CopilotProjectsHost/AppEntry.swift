@@ -139,6 +139,7 @@ private struct WorkspaceCommands: Commands {
     @Binding var fullWidthTranscript: Bool
     @Binding var parkIdleSessions: String
     @Binding var showsProjects: Bool
+    @AppStorage(PromptTemplates.defaultsKey) private var savedPromptTemplates = ""
 
     private var hasSheet: Bool {
         menu.snapshot.hasWorkspaceSheet || showsQuickRepliesSettings
@@ -182,6 +183,16 @@ private struct WorkspaceCommands: Commands {
             SSHHostsSettingsMenu(model: model, isSheetPresented: hasSheet, menuBarBody: "SSHHostsSettingsMenu")
             Button("Pull Request Review Prompt…") {
                 model.configurePullRequestReviewPromptInteractive()
+            }
+            .disabled(hasSheet)
+            Menu("Prompt Templates") {
+                let templates = PromptTemplates.decoded(savedPromptTemplates)
+                ForEach(templates, id: \.name) { template in
+                    Button(template.name) { model.editPromptTemplateInteractive(named: template.name) }
+                }
+                if !templates.isEmpty { Divider() }
+                Button("New Template…") { model.editPromptTemplateInteractive(named: nil) }
+                    .disabled(templates.count >= PromptTemplates.maximumCount)
             }
             .disabled(hasSheet)
         }
