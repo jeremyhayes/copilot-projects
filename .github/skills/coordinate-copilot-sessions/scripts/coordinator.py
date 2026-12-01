@@ -291,6 +291,7 @@ def launch_session_and_wait(
     sleep_fn: Callable[[float], None] = time.sleep,
     worktree: str | None = None,
 ) -> dict[str, object]:
+    worktree = validate_worktree(worktree)
     read_prompt_file(prompt_file)
     environment = env if env is not None else os.environ
     effective_parent = (
@@ -385,6 +386,14 @@ def launch_session_and_wait(
     }
 
 
+def validate_worktree(worktree: str | None) -> str | None:
+    if worktree is None:
+        return None
+    if not worktree.strip() or not Path(worktree).is_absolute():
+        raise CoordinatorError("worktree must be a non-empty absolute path")
+    return worktree
+
+
 def launch_batch(
     project_id: str,
     items: Iterable[dict[str, object]],
@@ -409,6 +418,9 @@ def launch_batch(
             raise CoordinatorError(
                 f"manifest item #{idx} requires non-empty 'title' and 'prompt_file'"
             )
+        worktree = item.get("worktree")
+        if worktree is not None:
+            validate_worktree(str(worktree))
         read_prompt_file(prompt_file)
 
     results: list[dict[str, object]] = []

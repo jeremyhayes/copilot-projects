@@ -223,6 +223,37 @@ class CoordinatorTests(unittest.TestCase):
                 ],
             )
 
+    def test_launch_batch_rejects_invalid_worktrees_before_launching(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt_path = Path(tmp) / "p.md"
+            prompt_path.write_text("Child task prompt", encoding="utf-8")
+            seen_cmds: list[list[str]] = []
+
+            def fake_cli(args: list[str]) -> str:
+                seen_cmds.append(args)
+                return "S-CHILD"
+
+            for worktree in ("", "  ", "../relative-worktree"):
+                with self.subTest(worktree=worktree):
+                    with self.assertRaises(coordinator.CoordinatorError):
+                        coordinator.launch_batch(
+                            project_id="P1",
+                            items=[
+                                {
+                                    "title": "Valid",
+                                    "prompt_file": str(prompt_path),
+                                    "worktree": "/work/valid",
+                                },
+                                {
+                                    "title": "Invalid",
+                                    "prompt_file": str(prompt_path),
+                                    "worktree": worktree,
+                                },
+                            ],
+                            cli_runner=fake_cli,
+                        )
+                    self.assertEqual(seen_cmds, [])
+
     def test_send_session_prompt_over_unix_socket(self) -> None:
         received: list[dict[str, object]] = []
         sock_file = Path("/tmp") / f"cp-test-{uuid.uuid4().hex[:8]}.sock"
@@ -399,6 +430,20 @@ class CoordinatorTests(unittest.TestCase):
                 env={}, cli_runner=fake_cli,
             )
             self.assertNotIn("--cwd", seen_cmds[1])
+
+            for worktree in ("", "  ", "relative-worktree"):
+                with self.subTest(worktree=worktree):
+                    with self.assertRaises(coordinator.CoordinatorError):
+                        coordinator.launch_session_and_wait(
+                            project_id="P1",
+                            title="Child",
+                            prompt_file=prompt_path,
+                            wait_running=False,
+                            env={},
+                            cli_runner=fake_cli,
+                            worktree=worktree,
+                        )
+            self.assertEqual(len(seen_cmds), 2)
 
     def test_launch_session_explicit_parent_and_legacy_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
