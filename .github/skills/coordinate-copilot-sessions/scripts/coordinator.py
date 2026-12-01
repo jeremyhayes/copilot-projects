@@ -289,9 +289,8 @@ def launch_session_and_wait(
     env: dict[str, str] | None = None,
     cli_runner: Callable[[list[str]], str] = run_cli,
     sleep_fn: Callable[[float], None] = time.sleep,
-    worktree: str | None = None,
 ) -> dict[str, object]:
-    prompt = read_prompt_file(prompt_file)
+    read_prompt_file(prompt_file)
     environment = env if env is not None else os.environ
     effective_parent = (
         None
@@ -319,23 +318,18 @@ def launch_session_and_wait(
     elif (parent_session_id or "").strip() and effective_parent is not None:
         parent_args = ["--parent-session", effective_parent]
 
-    if worktree is not None:
-        # The SSH forwarder's CLI need not know about worktrees. Use its socket
-        # directly and never downgrade to a launch that could ignore the assignment.
-        response = send_control_request(
-            {"command": "new-copilot-session-in-worktree", "projectId": project_id,
-             "requestId": req_uuid, "title": title, "prompt": prompt, "cwd": worktree,
-             "hostId": host, "parentSessionId": effective_parent},
-            socket_path=control_socket_path(environment),
-        )
-        session_id = str(response.get("text") or "").strip()
-    else:
-        try:
-            session_id = cli_runner([*base_cmd, *parent_args]).strip()
-        except CoordinatorError as exc:
-            if not parent_args or not _is_unsupported_parent_flag_error(exc):
-                raise
-            session_id = cli_runner(base_cmd).strip()
+    try:
+        session_id = cli_runner([*base_cmd, *parent_args]).strip()
+    except CoordinatorError as exc:
+        # Older copilot-projects binaries predate parent-session support altogether
+        # (--parent-session, --no-parent, and COPILOT_PROJECTS_SESSION) and fail
+        # argument parsing with "unexpected --parent-session" / "unexpected --no-parent".
+        # Intentionally fall back to launching without the flag so coordinator workflows
+        # keep working before the updated app binary is installed, while still recording
+        # the coordinator-side effective_parent in the returned launch metadata.
+        if not parent_args or not _is_unsupported_parent_flag_error(exc):
+            raise
+        session_id = cli_runner(base_cmd).strip()
     if not session_id:
         raise CoordinatorError("new-copilot-session returned an empty session ID")
 
@@ -375,7 +369,7 @@ def launch_session_and_wait(
                 )
             sleep_fn(poll_interval_seconds)
 
-    result: dict[str, object] = {
+    return {
         "session_id": session_id,
         "project_id": project_id,
         "parent_session_id": effective_parent,
@@ -385,9 +379,6 @@ def launch_session_and_wait(
         "status": observed_status,
         "startup_seconds": elapsed,
     }
-    if worktree is not None:
-        result["worktree"] = worktree
-    return result
 
 
 def launch_batch(
@@ -445,8 +436,9 @@ def launch_batch(
             env=env,
             cli_runner=cli_runner,
             sleep_fn=sleep_fn,
-            worktree=str(item["worktree"]) if item.get("worktree") is not None else None,
         )
+        if item.get("worktree"):
+            res["worktree"] = str(item["worktree"])
         results.append(res)
     return results
 
@@ -529,7 +521,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_launch.add_argument("--prompt-file", required=True, help="Path to <=8192B UTF-8 prompt.")
     p_launch.add_argument("--request-id", help="Optional UUID request ID.")
     p_launch.add_argument("--host", help="Optional SSH host override.")
-    p_launch.add_argument("--worktree", help="Absolute worktree path on the execution host.")
     p_launch.add_argument(
         "--no-wait",
         action="store_true",
@@ -622,7 +613,6 @@ def main(argv: list[str] | None = None) -> int:
                 parent_session_id=args.parent_session,
                 no_parent=args.no_parent,
                 host=args.host,
-                worktree=args.worktree,
             )
             print(json.dumps(res, indent=2))
             return 0

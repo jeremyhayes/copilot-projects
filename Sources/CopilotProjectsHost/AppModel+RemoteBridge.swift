@@ -260,14 +260,17 @@ extension AppModel {
             kind: kind,
             title: kind == .terminal ? "shell" : "Copilot",
             initialPrompt: prompt,
+            promptTemplate: request.promptTemplate,
+            autopilot: request.autopilot == true,
             now: now
         )
     }
 
     /// Local automation (control socket): a Copilot session with a starting prompt
-    /// and caller-chosen title, started with `model` when one is named. Shares the
-    /// remote creation ledger, so a retried request id returns `.existing`,
-    /// `.conflict`, or `.gone` instead of launching a second session.
+    /// and caller-chosen title, started with `model` when one is named, after the
+    /// prompt template `promptTemplate` when one is named, and in autopilot when
+    /// asked. Shares the remote creation ledger, so a retried request id returns
+    /// `.existing`, `.conflict`, or `.gone` instead of launching a second session.
     func createLocalCopilotSession(
         requestId: UUID,
         projectId: String,
@@ -276,8 +279,8 @@ extension AppModel {
         hostId: String? = nil,
         parentSessionId: String? = nil,
         model: RemoteModelSelection? = nil,
-        workingDirectory: String? = nil,
-        requiresWorktree: Bool = false,
+        promptTemplate: String? = nil,
+        autopilot: Bool = false,
         now: Date = Date()
     ) -> RemoteSessionCreationOutcome {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -302,8 +305,8 @@ extension AppModel {
             initialPrompt: prompt,
             parentSessionId: parentSessionId,
             model: model,
-            workingDirectory: workingDirectory,
-            requiresWorktree: requiresWorktree,
+            promptTemplate: promptTemplate,
+            autopilot: autopilot,
             now: now
         )
     }
@@ -367,7 +370,6 @@ extension AppModel {
     /// Where a created session starts, and whether it takes its project's selection.
     private enum CreatedSessionPlacement {
         /// Remote clients: in the configured startup folder, without stealing Mac selection.
-        /// Local automation starts in the caller's directory when the app can use it.
         case remote
         /// Copilot Pull Requests: like Start Session in the app, in the project's
         /// current folder and selected in its project.
@@ -389,8 +391,8 @@ extension AppModel {
         pullRequestKeys: [String]? = nil,
         parentSessionId: String? = nil,
         model: RemoteModelSelection? = nil,
-        workingDirectory: String? = nil,
-        requiresWorktree: Bool = false,
+        promptTemplate: String? = nil,
+        autopilot: Bool = false,
         now: Date
     ) -> RemoteSessionCreationOutcome {
         // A failed startup load leaves the in-memory workspace empty, so neither
@@ -412,7 +414,8 @@ extension AppModel {
             pullRequestURL: request.pullRequestURL,
             hostId: normalizedRequestedHostId,
             model: model,
-            worktree: requiresWorktree ? workingDirectory : nil
+            promptTemplate: promptTemplate,
+            autopilot: autopilot
         )
         let creationRecord: SessionCreationRecord?
         do {
@@ -494,6 +497,15 @@ extension AppModel {
         ) else {
             return .unavailable
         }
+        // Looked up here, as the host is: a request that already made its session
+        // is answered above, whatever has become of its template since.
+        var launchPrompt = initialPrompt
+        if let promptTemplate {
+            guard let initialPrompt, case .success(let prompt) = PromptTemplates.prompt(
+                named: promptTemplate, goal: initialPrompt, in: PromptTemplates.load(from: defaults)
+            ) else { return .badRequest }
+            launchPrompt = prompt
+        }
         if isPlainCreate,
            FileManager.default.fileExists(atPath: Paths.dtachSocketPath(sessionId: sessionId))
                || resumeMarkerValue(sessionId: sessionId, suffix: "copilot-session") != nil
@@ -525,18 +537,9 @@ extension AppModel {
         let cwd: String
         switch placement {
         case .remote:
-            if requiresWorktree {
-                guard let workingDirectory, workingDirectory.hasPrefix("/"), workingDirectory != "/",
-                      !workingDirectory.utf8.contains(0),
-                      !resolvedHost.isLocal || Self.canEnterLocalDirectory(workingDirectory) else { return .invalid }
-                cwd = workingDirectory
-            } else if resolvedHost.isLocal {
-                if let workingDirectory, Self.canEnterLocalDirectory(workingDirectory) {
-                    cwd = workingDirectory
-                } else {
-                    guard let repos = remoteReposDirectory() else { return .invalid }
-                    cwd = repos
-                }
+            if resolvedHost.isLocal {
+                guard let repos = remoteReposDirectory() else { return .invalid }
+                cwd = repos
             } else if let folder = resolvedHost.defaultCwd {
                 cwd = folder
             } else {
@@ -592,13 +595,14 @@ extension AppModel {
             projects[pi].selectedSessionId = sessionId
         }
 
+        // The session shows the prompt it was given; its template goes to Copilot with it.
         launchSession(
             sessionId,
             executable: copilotExecutable,
-            initialPrompt: initialPrompt,
+            initialPrompt: launchPrompt,
             resumeRecordedSession: isPlainCreate,
             model: model,
-            requiresWorktree: requiresWorktree
+            autopilot: autopilot
         )
         // Like Start Session in the app, never keep a tab whose terminal didn't
         // start; nothing is recorded, so nothing was created.
@@ -609,7 +613,6 @@ extension AppModel {
             projects[pi].selectedSessionId = previousSelection
             return .unavailable
         }
-
         refreshSelectedTranscriptController()
 
         // Launch remains before persistence so a saved session cannot be stranded
@@ -629,13 +632,6 @@ extension AppModel {
             projectId: request.projectId,
             sessionId: sessionId
         ))
-    }
-
-    private static func canEnterLocalDirectory(_ path: String) -> Bool {
-        var isDirectory: ObjCBool = false
-        return path.hasPrefix("/") && path != "/" && !path.utf8.contains(0)
-            && FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
-            && isDirectory.boolValue && access(path, X_OK) == 0
     }
 
     private func persistRemoteCreation(
@@ -846,6 +842,9 @@ extension AppModel {
         let closedItems = recentlyClosedSessionItems
         let providedSessionMemory = sessionMemoryProvider?()
         let parkingEnabled = self.parkingEnabled
+        let promptTemplates = PromptTemplates.load(from: defaults).map {
+            RemotePromptTemplate(name: $0.name, goalBytes: PromptTemplates.goalBytes(with: $0))
+        }
         return RemoteWorkspaceSnapshot(
             projects: projects.map { project in
                 let effectiveParents = project.effectiveParentSessionIdsBySessionId()
@@ -892,6 +891,7 @@ extension AppModel {
                             model: session.agentActivity?.remoteModelInfo(),
                             availableModels: session.agentActivity?
                                 .remoteAvailableModels(),
+                            mode: session.agentActivity?.mode,
                             conversationEpoch: operation.conversationEpoch,
                             operationSupport: operation.support,
                             operationReceipts: operation.receipts?.filter {
@@ -933,7 +933,8 @@ extension AppModel {
             availableHosts: hosts.count > 1 ? hosts : nil,
             hostHealth: resolvedHostHealth.isEmpty ? nil : resolvedHostHealth,
             recentlyClosedSessions: closedItems.isEmpty ? nil : closedItems,
-            quickRepliesDigest: remoteQuickRepliesDigest()
+            quickRepliesDigest: remoteQuickRepliesDigest(),
+            promptTemplates: promptTemplates.isEmpty ? nil : promptTemplates
         )
     }
 
@@ -1201,6 +1202,27 @@ extension AppModel {
         }
         return await performLocalSessionAction(
             sessionId: sessionId, action: RemoteSessionAction(kind: .rename, name: name)
+        )
+    }
+
+    /// Why this session's tracker can't be asked to switch autopilot right now; nil when it can.
+    func autopilotBlockedReason(sessionId: String) -> String? {
+        guard let location = locateIndex(sessionId) else { return "This session is no longer open" }
+        let session = projects[location.p].sessions[location.s]
+        if session.parked != nil { return "This session is parked" }
+        return session.agentActivity?.workflow?.supports(.autopilot) == true
+            ? nil : ComposerSlashCommand.autopilotUnavailable
+    }
+
+    /// The composer's `/autopilot`: asks the session's tracker to queue Copilot's own command,
+    /// working or not, to switch autopilot on or off or, when `on` is nil, to toggle it.
+    /// Nothing is typed into the terminal.
+    func switchAutopilot(_ sessionId: String, on: Bool?) async -> RemoteWorkflowActionResult {
+        if let reason = autopilotBlockedReason(sessionId: sessionId) {
+            return RemoteWorkflowActionResult(state: .rejected, message: reason)
+        }
+        return await performLocalSessionAction(
+            sessionId: sessionId, action: RemoteSessionAction(kind: .autopilot, autopilot: on)
         )
     }
 
@@ -1594,7 +1616,7 @@ extension AppModel {
                               ) else { return false }
                     }
                     return true
-                case .abort, .queueSendNow, .queueRemove, .rename:
+                case .abort, .queueSendNow, .queueRemove, .rename, .autopilot:
                     return true
                 case .restart:
                     return self.sessionIsSettledIdle(
@@ -1676,6 +1698,10 @@ extension AppModel {
         composer.renameBlockedReason = { [weak self] in self?.renameBlockedReason(sessionId: sessionId, name: $0) }
         composer.rename = { [weak self] in
             await self?.renameSession(sessionId, to: $0) ?? RemoteWorkflowActionResult(state: .rejected)
+        }
+        composer.autopilotBlockedReason = { [weak self] in self?.autopilotBlockedReason(sessionId: sessionId) }
+        composer.switchAutopilot = { [weak self] in
+            await self?.switchAutopilot(sessionId, on: $0) ?? RemoteWorkflowActionResult(state: .rejected)
         }
         if locateIndex(sessionId) != nil {
             sessionPromptComposers[sessionId] = composer

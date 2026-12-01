@@ -1963,18 +1963,21 @@ test("a prompt queued as part of a batch is neither sent now nor taken back on i
   assert.deepEqual(runtime.session.workflowCalls, []);
 });
 
+// Hands the tracker an action and answers how it ended, with the error code when there is one.
+async function workflowAnswer(runtime, kind, action) {
+  const request = workflowHandoff(runtime, kind, action);
+  const terminal = () => ["applied", "rejected", "indeterminate"].includes(receipt(runtime, request.operationId)?.state);
+  await waitFor(terminal, `${kind} was not answered`);
+  const { state, errorCode } = receipt(runtime, request.operationId);
+  return errorCode ? `${state} ${errorCode}` : state;
+}
+
 test("a rename sets the session's name whatever Copilot is doing, and a bad name never reaches it", {
   concurrency: false,
 }, async (t) => {
   const runtime = await createRuntime(t);
   assert.ok((await workflowReady(runtime)).capabilities.includes("session-rename"));
-  const answer = async (kind, action) => {
-    const request = workflowHandoff(runtime, kind, action);
-    const terminal = () => ["applied", "rejected", "indeterminate"].includes(receipt(runtime, request.operationId)?.state);
-    await waitFor(terminal, `${kind} was not answered`);
-    const { state, errorCode } = receipt(runtime, request.operationId);
-    return errorCode ? `${state} ${errorCode}` : state;
-  };
+  const answer = (kind, action) => workflowAnswer(runtime, kind, action);
   // Copilot is sent the name that was checked: the trimmed one.
   assert.equal(await answer("session-rename", { name: "  New name \n" }), "applied");
   // Copilot takes a name while it waits on a permission, where a send is refused.
@@ -2008,6 +2011,84 @@ test("a runtime without the rename request refuses a rename and stops offering i
   const { capabilities } = await workflowReady(runtime);
   assert.equal(capabilities.includes("session-rename"), false);
   assert.ok(capabilities.includes("session-abort"));
+});
+
+test("an autopilot switch queues Copilot's /autopilot while Copilot works, with on or off only when asked", {
+  concurrency: false,
+}, async (t) => {
+  const runtime = await createRuntime(t);
+  assert.ok((await workflowReady(runtime)).capabilities.includes("session-autopilot"));
+  const answer = (action, kind = "session-autopilot") => workflowAnswer(runtime, kind, action);
+  // A running turn refuses a restart. The switch waits its turn in Copilot's own queue.
+  runtime.session.processing = true;
+  assert.equal(await answer({}, "session-restart"), "rejected target-unavailable");
+  for (const action of [{}, { autopilot: true }, { autopilot: false }]) {
+    assert.equal(await answer(action), "applied", JSON.stringify(action));
+  }
+  const commands = ["/autopilot", "/autopilot on", "/autopilot off"].map((command) => ({
+    method: "session.commands.enqueue", sessionId: runtime.copilotSessionId, command,
+  }));
+  assert.deepEqual(runtime.session.workflowCalls, commands);
+  // On or off is all it says, and no other action may say either.
+  for (const action of [{ autopilot: "on" }, { autopilot: 1 }, { prompt: "an objective" }]) {
+    assert.equal(await answer(action), "rejected target-unavailable", JSON.stringify(action));
+  }
+  assert.equal(await answer({ autopilot: true }, "session-abort"), "rejected target-unavailable");
+  assert.deepEqual(runtime.session.workflowCalls, commands);
+  // Copilot queues no commands for a session that is not local.
+  runtime.session.enqueueHandler = async () => ({ queued: false });
+  assert.equal(await answer({}), "rejected");
+});
+
+test("the snapshot carries Copilot's mode from its metadata and its change event, while the tracker can see Copilot", {
+  concurrency: false,
+}, async (t) => {
+  const runtime = await createRuntime(t, (session) => {
+    const metadata = session.metadataHandler;
+    session.currentMode = "autopilot";
+    session.metadataHandler = async (params) => ({ ...await metadata(params), currentMode: session.currentMode });
+  });
+  await waitFor(() => readSnapshot(runtime).mode === "autopilot", "the mode at start was not published");
+  // Copilot announces a change, and the snapshot has it before the next poll.
+  runtime.session.currentMode = "interactive";
+  await runtime.session.emit("session.mode_changed", { previousMode: "autopilot", newMode: "interactive" });
+  assert.equal(readSnapshot(runtime).mode, "interactive");
+  // A sub-agent's change is not the session's.
+  await runtime.session.emit(
+    "session.mode_changed", { previousMode: "interactive", newMode: "autopilot" }, { agentId: "agent-1" }
+  );
+  assert.equal(readSnapshot(runtime).mode, "interactive");
+  // A poll finds a change that no event announced.
+  runtime.session.currentMode = "plan";
+  await heartbeat(runtime);
+  await waitFor(() => readSnapshot(runtime).mode === "plan", "the polled mode was not published");
+  // A read sent before a change and answered after its event does not put the old mode back.
+  const answer = runtime.session.metadataHandler;
+  const held = [];
+  runtime.session.metadataHandler = async (params) => {
+    const before = await answer(params);
+    await new Promise((resolve) => held.push(resolve));
+    return before;
+  };
+  runtime.intervalCallback();
+  await waitFor(() => held.length > 0, "the read was not sent");
+  runtime.session.metadataHandler = answer;
+  runtime.session.currentMode = "autopilot";
+  await runtime.session.emit("session.mode_changed", { previousMode: "plan", newMode: "autopilot" });
+  held.forEach((release) => release());
+  await settled();
+  assert.equal(readSnapshot(runtime).mode, "autopilot");
+  // A read sent after the event is applied.
+  runtime.session.currentMode = "interactive";
+  await heartbeat(runtime);
+  await waitFor(() => readSnapshot(runtime).mode === "interactive", "a later poll's mode was not published");
+  // A tracker that has lost Copilot cannot see the mode, and reports none.
+  runtime.session.metadataHandler = async () => { throw new Error("Connection is closed."); };
+  await heartbeat(runtime);
+  await waitFor(
+    () => readSnapshot(runtime).error?.includes("Connection is closed"), "the disconnect was not published"
+  );
+  assert.equal(readSnapshot(runtime).mode, undefined);
 });
 
 test("native sends are fenced by permissions and budget decisions", {

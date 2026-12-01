@@ -35,7 +35,8 @@ struct SessionCreationRecord: Codable, Equatable, Sendable {
         pullRequestURL: String?,
         hostId: String? = nil,
         model: RemoteModelSelection? = nil,
-        worktree: String? = nil
+        promptTemplate: String? = nil,
+        autopilot: Bool = false
     ) -> String {
         var hash = SHA256()
         var fields: [String?] = [
@@ -53,7 +54,14 @@ struct SessionCreationRecord: Codable, Equatable, Sendable {
         if let model {
             fields += ["model", model.modelId, model.reasoningEffort, model.contextTier]
         }
-        if let worktree { fields += [nil, "worktree", worktree] }
+        // Likewise for a prompt template and autopilot. The template is bound by its
+        // name: its text is a setting, and can change between a client's retries.
+        if let promptTemplate {
+            fields += ["prompt-template", promptTemplate]
+        }
+        if autopilot {
+            fields += ["autopilot", "on"]
+        }
         for field in fields {
             guard let field else {
                 hash.update(data: Data([0]))

@@ -17,6 +17,7 @@ struct CopilotProjectsApp: App {
     @State private var showsQuickRepliesSettings = false
 
     var body: some Scene {
+        let _ = MenuDiagnostics.body("CopilotProjectsApp")
         Window("Copilot Projects", id: "main") {
             MainWindowContent(appDelegate: appDelegate, showsProjects: $showsProjects)
                 .frame(minWidth: 820, minHeight: 520)
@@ -80,27 +81,26 @@ final class WorkspaceMenuState: ObservableObject {
 
     func update(_ next: Snapshot) {
         guard snapshot != next else { return }
+        MenuDiagnostics.published(from: snapshot, to: next)
         snapshot = next
     }
 }
 
 struct SSHHostsSettingsMenu: View {
     let model: AppModel
-    @ObservedObject private var menu: WorkspaceMenuState
+    let autoDiscover: Bool
+    let manualHosts: [RemoteHostInfo]
     var isSheetPresented: Bool = false
-
-    init(model: AppModel, isSheetPresented: Bool = false) {
-        self.model = model
-        self.menu = model.menuState
-        self.isSheetPresented = isSheetPresented
-    }
+    /// Set for the menu bar's copy only, so that only it reports to the menu diagnostics.
+    var menuBarBody: String?
 
     var body: some View {
+        let _ = menuBarBody.map { MenuDiagnostics.body($0) }
         Menu("SSH Hosts") {
             Toggle(
                 "Auto-Discover from ~/.ssh/config",
                 isOn: Binding(
-                    get: { menu.snapshot.autoDiscoverSSHHosts },
+                    get: { autoDiscover },
                     set: { model.setAutoDiscoverSSHHosts($0) }
                 )
             )
@@ -108,9 +108,9 @@ struct SSHHostsSettingsMenu: View {
                 model.addManualSSHHostInteractive()
             }
             .disabled(isSheetPresented)
-            if !menu.snapshot.manualSSHHosts.isEmpty {
+            if !manualHosts.isEmpty {
                 Divider()
-                ForEach(menu.snapshot.manualSSHHosts) { host in
+                ForEach(manualHosts) { host in
                     Button("Remove \(host.displayName) (\(host.sshTarget ?? host.id))") {
                         model.removeManualSSHHost(id: host.id)
                     }
@@ -133,12 +133,14 @@ private struct WorkspaceCommands: Commands {
     @Binding var fullWidthTranscript: Bool
     @Binding var parkIdleSessions: String
     @Binding var showsProjects: Bool
+    @AppStorage(PromptTemplates.defaultsKey) private var savedPromptTemplates = ""
 
     private var hasSheet: Bool {
         menu.snapshot.hasWorkspaceSheet || showsQuickRepliesSettings
     }
 
     var body: some Commands {
+        let _ = MenuDiagnostics.body("WorkspaceCommands")
         CommandGroup(replacing: .newItem) {
             Button("New Project…") { model.addProjectInteractive() }
                 .keyboardShortcut("n", modifiers: .command)
@@ -172,9 +174,25 @@ private struct WorkspaceCommands: Commands {
                 Text("Only When I Choose").tag(SessionParking.manual)
             }
             Divider()
-            SSHHostsSettingsMenu(model: model, isSheetPresented: hasSheet)
+            SSHHostsSettingsMenu(
+                model: model,
+                autoDiscover: menu.snapshot.autoDiscoverSSHHosts,
+                manualHosts: menu.snapshot.manualSSHHosts,
+                isSheetPresented: hasSheet,
+                menuBarBody: "SSHHostsSettingsMenu"
+            )
             Button("Pull Request Review Prompt…") {
                 model.configurePullRequestReviewPromptInteractive()
+            }
+            .disabled(hasSheet)
+            Menu("Prompt Templates") {
+                let templates = PromptTemplates.decoded(savedPromptTemplates)
+                ForEach(templates, id: \.name) { template in
+                    Button(template.name) { model.editPromptTemplateInteractive(named: template.name) }
+                }
+                if !templates.isEmpty { Divider() }
+                Button("New Template…") { model.editPromptTemplateInteractive(named: nil) }
+                    .disabled(templates.count >= PromptTemplates.maximumCount)
             }
             .disabled(hasSheet)
         }
@@ -192,7 +210,7 @@ private struct WorkspaceCommands: Commands {
         }
         CommandGroup(before: .windowList) {
             OpenPullRequestsButton()
-            OpenNotificationsButton()
+            OpenNotificationsButton(menuBarBody: "OpenNotificationsButton")
             Divider()
         }
         CommandMenu("Session") {
@@ -283,6 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var terminationDrainStarted = false
 
     override init() {
+        MenuDiagnostics.start()
         let native = NotificationManager()
         let model = AppModel()
         let integration = HostIntegrationRegistry.factory(RemoteModelBridge(model: model))
@@ -378,6 +397,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for (name, tracking) in [(NSMenu.didBeginTrackingNotification, true), (NSMenu.didEndTrackingNotification, false)] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 MainActor.assumeIsolated {
+                    if tracking { MenuDiagnostics.trackingBegins() }
+                    defer { MenuDiagnostics.tracked(tracking, note.object as? NSMenu) }
                     guard let self, (note.object as? NSMenu) === NSApp.mainMenu else { return }
                     self.model.mainMenuTracking(tracking)
                 }

@@ -77,6 +77,14 @@ with a CoreGraphics fallback. The result is a few Swift files instead of hundred
   in its context menu recovers the prompt, including after a restart or a reopened tab.
   Prompts are never retried automatically. New and restored Copilot sessions never pass
   `--allow-all`; tool approvals follow your normal Copilot CLI permission settings.
+- **Prompt templates:** **Copilot Projects ▸ Prompt Templates** saves up to 12 named texts
+  that a session's prompt can start with: open one to change, rename or delete it, or choose
+  **New Template…**. A session started with one is sent the template's text, a blank line and
+  its prompt, and shows the prompt alone as its starting prompt. A template and a prompt share
+  one prompt's 8,192 UTF-8 bytes. **Start with Prompt…** offers the saved templates in a
+  **Template** pop-up and a **Start in autopilot** checkbox; both start unchosen each time.
+  `copilot-projects new-copilot-session --prompt-template <name>` and `--autopilot` do the same
+  from a script; see the README.
 - **Local PR reviews:** choose **Review Pull Request…** from the **+** split button's
   dropdown, paste a GitHub pull request URL, and open a new Copilot CLI session in the
   current project. The session starts with the prompt from **Copilot Projects ▸ Pull
@@ -237,6 +245,21 @@ restart is pending, the session has no terminal, or its tracker is not offering 
 rename; in the last case run `/rename` in the session's terminal. **Rename…** is
 disabled under the same conditions, and says why if one arises while its dialog is
 open.
+
+`/autopilot` in the composer switches Copilot's autopilot mode: on its own it toggles
+the mode, as Copilot's own command does, and `/autopilot on` or `/autopilot off` says
+which way. The app asks the session's tracker to queue Copilot's own `/autopilot`,
+working or not; Copilot runs a queued command after the running turn and anything queued
+before it. Nothing is typed into the terminal. Anything else after `/autopilot` goes to
+Copilot as a message, as any other slash command does; give autopilot an objective in the
+session's terminal. The composer refuses, and says why, while the session is parked or
+its tracker is not offering the switch; in the last case run `/autopilot` in the
+session's terminal.
+
+A session whose Copilot is in autopilot shows an airplane mark on its row in the sidebar,
+however it got there: **Start in autopilot**, `--autopilot`, `/autopilot`, or `Shift+Tab` in
+the terminal. The session's tracker reads the mode from Copilot on its five-second
+heartbeat and when Copilot announces a change, so the mark can be a few seconds late.
 
 The app parses a question's schema into a form, and the question card shows its
 fields in order: one choice, several choices, yes or no, a number, or text, with the

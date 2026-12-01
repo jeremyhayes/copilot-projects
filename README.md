@@ -44,18 +44,21 @@ Copilot has not taken yet. In the view you can:
 - **Answer a question** by its choices, a text field, or a form. When Copilot's
   `ask_user` question is answered, the answer becomes the next turn.
 - **Send a message** that steers the running task or queues after it, and attach
-  screenshots or text files to it.
+  screenshots or text files to it. Return sends it; `⇧Return` or `⌥Return` adds a line.
 - **Send a queued message now, or take it back**, with **Send now** and **Take back**
   on a message marked **Queued**; see [Command-line access](#command-line-access) for
   what each does and its limits.
 - **Restart the session** with `/restart`; see [Session restart](#session-restart).
 - **Rename the session** with `/rename <new name>`, while Copilot is working too; see
   [Native session workflows](docs/usage.md#native-session-workflows).
+- **Switch autopilot** with `/autopilot`, `/autopilot on` or `/autopilot off`, while Copilot
+  is working too; see [Native session workflows](docs/usage.md#native-session-workflows).
 - **Select and copy text** across messages, and open an image in a larger preview;
   see [Transcript images](#transcript-images).
 
 Permission prompts stay in the terminal. So do other slash commands: the composer
-sends anything but `/restart` and `/rename` to Copilot as a message. A tool's output is
+sends anything but `/restart`, `/rename` and those three forms of `/autopilot` to Copilot
+as a message. A tool's output is
 not shown, apart from images it returned. The view holds at most 200 turns of a
 conversation. It needs the session's tracker, which requires Copilot CLI experimental
 extensions, so a plain shell or another command-line tool has no transcript.
@@ -393,6 +396,11 @@ The **+** side of the split button starts an interactive Copilot CLI session imm
 inheriting the current session's working directory. Its dropdown offers
 **Start with Prompt…** (a multiline composer), **New Terminal** (just a shell), and
 **Review Pull Request…** (a GitHub pull request URL dialog).
+The composer has a **Start in autopilot** checkbox, off each time, and once a prompt template
+is saved (**Copilot Projects ▸ Prompt Templates**), a **Template** pop-up that starts at
+**None**. With a template chosen, Copilot is sent the template's text, a blank line and your
+prompt, the prompt may be as long as the template leaves room for, and the session's starting
+prompt is your prompt alone.
 To change the review prompt, choose **Copilot Projects ▸ Pull Request Review Prompt…**.
 Put `{url}` where the pull request URL goes. **Restore Default** returns the built-in
 adversarial-review prompt. Copilot Notifications and the CLI use that
@@ -506,15 +514,11 @@ copilot-projects new-copilot-session --project <id> \
 
 It launches Copilot with the file's contents (UTF-8, at most 8 KiB, not blank, and with
 no control characters other than line breaks and tabs) as the starting
-prompt, then prints the session id. A local session uses a usable local caller directory.
-Otherwise it uses `COPILOT_PROJECTS_DEFAULT_DIR` from the app's environment, or
-`~/Repos` when unset. The path must expand to an existing absolute directory.
-The app must inherit the variable at launch; an rc export does not affect an
-already-running app or Finder/Dock launches. An SSH caller's implicit directory
-is not used on the Mac. A remote session starts in its configured host directory.
-To assign a worktree on either host, use the [session coordinator](.github/skills/coordinate-copilot-sessions/references/launch.md).
-
-The request id is the session id, so retries are idempotent while the app remembers the request
+prompt, then prints the session id. Local sessions use `COPILOT_PROJECTS_DEFAULT_DIR`
+from the app's environment, or `~/Repos` when unset; the path must expand to an
+existing absolute directory. The app must inherit the variable at launch; an rc
+export does not affect an already-running app or Finder/Dock launches. The request id
+is the session id, so retries are idempotent while the app remembers the request
 (about a week, and its 512 most recent requests): replaying the same id and prompt prints the existing session, a
 different prompt or project exits 3 (conflict), and an id whose session has since
 ended exits 4 (gone, not recreated). Exit 5 means
@@ -548,6 +552,39 @@ exiting 8 for a session whose Copilot never started. A wrapper set through
 `COPILOT_PROJECTS_REMOTE_WRAPPER` must pass its arguments on to Copilot. An app left
 running from before it learned these flags ignores them and starts Copilot on its
 default model, so restart the app after updating.
+
+To put a saved prompt template before the prompt, add `--prompt-template <name>`. To start
+Copilot in autopilot, add `--autopilot`:
+
+```bash
+copilot-projects new-copilot-session --project <id> --request-id <uuid> \
+  --prompt-file goal.md --prompt-template Orchestrator --autopilot
+```
+
+Prompt templates are saved in the app: **Copilot Projects ▸ Prompt Templates** lists them,
+opens one to change, rename or delete it, and adds one. There can be 12, each with a name of
+at most 24 characters and a text. With `--prompt-template`, Copilot is started with the
+template's text, a blank line and the prompt file's contents. The two share the 8 KiB a prompt
+may have, so a template leaves the prompt less room. The session's starting prompt is the
+file's contents alone; its conversation shows everything Copilot was sent. The name must match
+a saved template exactly. With a name that matches none, or a prompt that does not fit after
+the template, the command exits 2, says which, and starts nothing. The request id is bound to
+the template's name, not to its text: a replay prints the session it made even if the template
+has since been changed, renamed or deleted, and a replay that names another template exits 3.
+A pull request URL in a template's text links every session started with it to that pull
+request, so put such a URL in the prompt instead.
+
+`--autopilot` passes Copilot its own `--autopilot` launch flag, on this Mac and on a remote
+host alike, and the request id is bound to it too. Without it nothing is passed, and Copilot
+starts in its own default mode. A resumed session is given no mode. Copilot CLI 1.0.117's
+documentation says that a resumed session keeps the mode it had, that in autopilot a tool
+request that would have asked for approval is denied, and that Copilot answers its own
+questions there instead of waiting for you. So autopilot works unattended only under a
+permission mode that already allows what the session needs; the app still never passes
+`--allow-all`.
+
+An app left running from before it learned `--prompt-template` and `--autopilot` ignores
+them and starts Copilot with the prompt file alone, so restart the app after updating.
 
 To end a session from a script, use `close-session`:
 

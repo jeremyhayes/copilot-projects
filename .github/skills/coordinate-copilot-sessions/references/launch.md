@@ -42,8 +42,7 @@ Launch one session at a time, waiting for each session to reach `running` in `li
 python3 "$SKILL_DIR/scripts/coordinator.py" launch \
   --project "$PROJECT_ID" \
   --title "Track 1: ..." \
-  --prompt-file "$SESSION_FILES/prompt-1.md" \
-  --worktree "$WORKTREE"
+  --prompt-file "$SESSION_FILES/prompt-1.md"
 
 # Or launch a batch sequentially from a JSON manifest:
 python3 "$SKILL_DIR/scripts/coordinator.py" launch-batch \
@@ -61,7 +60,3 @@ python3 "$SKILL_DIR/scripts/coordinator.py" launch-batch \
   }
 ]
 ```
-
-Pass an absolute path on the child's execution host with `--worktree` or the manifest's `worktree`. The coordinator sends it through the app's control socket, including from an SSH tab. The app rejects an invalid local path, and the SSH launch checks the path on the selected host before running the Copilot wrapper. An app that does not support worktree assignments rejects the request rather than launching in its default directory.
-
-Reuse the same worktree and request ID on a retry. A different worktree conflicts, even if the original directory no longer exists. Without an assignment, a child on the Mac uses the caller's directory if the caller is local and the path is usable. Otherwise the child uses its execution host's default directory.

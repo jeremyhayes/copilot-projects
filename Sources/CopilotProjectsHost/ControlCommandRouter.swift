@@ -66,13 +66,12 @@ struct ControlCommandRouter {
             return actions.newProject(request)
         case "new-session":
             return actions.newSession(request)
-        case "new-copilot-session", "new-copilot-session-in-worktree":
+        case "new-copilot-session":
             guard let projectId = request.projectId, !projectId.isEmpty,
                   let requestId = request.requestId, UUID(uuidString: requestId) != nil,
-                  request.prompt != nil,
-                  request.command != "new-copilot-session-in-worktree" || request.cwd != nil else {
+                  request.prompt != nil else {
                 return .failure(
-                    "session creation requires a project, a UUID request id, a prompt, and any assigned worktree",
+                    "new-copilot-session requires a project, a UUID request id, and a prompt",
                     code: "bad-request")
             }
             return actions.newCopilotSession(request)

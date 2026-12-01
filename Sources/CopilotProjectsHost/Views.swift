@@ -34,7 +34,7 @@ struct RootView: View {
                 .accessibilityHidden(!showsProjects)
             } content: {
                 HSplitView {
-                    SessionBrowser(model: model, showsProjects: $showsProjects)
+                    SessionBrowser(model: model, menu: model.menuState, showsProjects: $showsProjects)
                         .frame(minWidth: 200, idealWidth: 224, maxWidth: 280)
                         .background(SplitViewAutosaver(name: "copilot-projects.sessions"))
                     VStack(spacing: 0) {
@@ -974,6 +974,22 @@ struct ScheduleBadge: View, Equatable {
     }
 }
 
+/// Marks a session whose Copilot is in autopilot.
+struct AutopilotBadge: View {
+    var body: some View {
+        Image(systemName: "airplane")
+            .font(.system(size: 8.5, weight: .semibold))
+            .foregroundStyle(.teal)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(Capsule(style: .continuous).fill(Color.teal.opacity(0.16)))
+            .overlay(Capsule(style: .continuous).strokeBorder(Color.teal.opacity(0.38), lineWidth: 0.5))
+            .help("autopilot")
+            .accessibilityIdentifier("session-autopilot-badge")
+    }
+}
+
 struct UnreadBadge: View, Equatable {
     var isMarkedUnread: Bool = false
 
@@ -1150,6 +1166,7 @@ private struct ParkedSessionPlaceholder: View {
 
 struct SessionBrowser: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var menu: WorkspaceMenuState
     @Binding var showsProjects: Bool
 
     var body: some View {
@@ -1175,7 +1192,15 @@ struct SessionBrowser: View {
                 }
                 Spacer(minLength: 0)
                 if let project = model.selectedProject {
-                    SessionCreationButtons(model: model, project: project)
+                    SessionCreationButtons(model: model, shown: .init(
+                        projectId: project.id,
+                        defaultHostId: project.defaultHostId,
+                        hosts: model.availableHosts,
+                        closedItems: model.recentlyClosedSessionItems(forProjectId: project.id),
+                        autoDiscoverSSHHosts: menu.snapshot.autoDiscoverSSHHosts,
+                        manualSSHHosts: menu.snapshot.manualSSHHosts
+                    ))
+                    .equatable()
                 }
             }
             .padding(.horizontal, 10)
@@ -1378,13 +1403,27 @@ private struct SessionList: View {
     }
 }
 
-private struct SessionCreationButtons: View {
-    @ObservedObject var model: AppModel
-    let project: Project
+private struct SessionCreationButtons: View, Equatable {
+    /// What the options menu is built from. SwiftUI rewrites an open menu's items each time the
+    /// body that holds the menu runs, and AppKit then closes the submenu that is open, so the
+    /// body runs only when one of these changes.
+    struct Shown: Equatable {
+        let projectId: String
+        let defaultHostId: String?
+        let hosts: [RemoteHostInfo]
+        let closedItems: [RemoteRecentlyClosedSession]
+        let autoDiscoverSSHHosts: Bool
+        let manualSSHHosts: [RemoteHostInfo]
+    }
+
+    let model: AppModel
+    let shown: Shown
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.shown == rhs.shown }
 
     var body: some View {
         HStack(spacing: 0) {
-            Button { model.addCopilotSessionInteractive(toProjectId: project.id) } label: {
+            Button { model.addCopilotSessionInteractive(toProjectId: shown.projectId) } label: {
                 Image(systemName: "plus")
                     .font(.caption)
                     .frame(width: 24, height: 22)
@@ -1397,47 +1436,46 @@ private struct SessionCreationButtons: View {
 
             Menu {
                 Button("Start with Prompt…") {
-                    model.addCopilotSessionInteractive(toProjectId: project.id, withPrompt: true)
+                    model.addCopilotSessionInteractive(toProjectId: shown.projectId, withPrompt: true)
                 }
-                Button("New Terminal") { model.addSession(toProjectId: project.id) }
+                Button("New Terminal") { model.addSession(toProjectId: shown.projectId) }
                 Button("Review Pull Request…", systemImage: "checkmark.shield") {
-                    model.addAdversarialReviewSessionInteractive(toProjectId: project.id)
+                    model.addAdversarialReviewSessionInteractive(toProjectId: shown.projectId)
                 }
-                let projectClosedItems = model.recentlyClosedSessionItems(forProjectId: project.id)
-                if !projectClosedItems.isEmpty {
+                if !shown.closedItems.isEmpty {
                     Divider()
                     Menu("Recently Closed Sessions") {
                         Button("Reopen Last Closed Session") {
-                            _ = model.reopenClosedSession(inProjectId: project.id)
+                            _ = model.reopenClosedSession(inProjectId: shown.projectId)
                         }
                         Divider()
-                        ForEach(projectClosedItems) { item in
+                        ForEach(shown.closedItems) { item in
                             Button(item.title) {
                                 _ = model.reopenClosedSession(id: item.id)
                             }
                         }
                     }
                 }
-                if model.availableHosts.count > 1 || project.defaultHostId != nil {
+                if shown.hosts.count > 1 || shown.defaultHostId != nil {
                     Divider()
-                    ForEach(model.availableHosts) { host in
+                    ForEach(shown.hosts) { host in
                         Menu("Run on \(host.displayName)") {
                             Button("New Copilot Session") {
-                                model.addCopilotSessionInteractive(toProjectId: project.id, hostId: host.id)
+                                model.addCopilotSessionInteractive(toProjectId: shown.projectId, hostId: host.id)
                             }
                             Button("Start with Prompt…") {
                                 model.addCopilotSessionInteractive(
-                                    toProjectId: project.id,
+                                    toProjectId: shown.projectId,
                                     withPrompt: true,
                                     hostId: host.id
                                 )
                             }
                             Button("New Terminal") {
-                                model.addSession(toProjectId: project.id, hostId: host.id)
+                                model.addSession(toProjectId: shown.projectId, hostId: host.id)
                             }
                             Button("Review Pull Request…") {
                                 model.addAdversarialReviewSessionInteractive(
-                                    toProjectId: project.id,
+                                    toProjectId: shown.projectId,
                                     hostId: host.id
                                 )
                             }
@@ -1445,10 +1483,10 @@ private struct SessionCreationButtons: View {
                     }
                     Divider()
                     Menu("Default Host") {
-                        let currentHostId = model.effectiveHostId(forProjectId: project.id)
-                        ForEach(model.availableHosts) { host in
+                        let currentHostId = model.effectiveHostId(forProjectId: shown.projectId)
+                        ForEach(shown.hosts) { host in
                             Button {
-                                model.setProjectDefaultHost(project.id, hostId: host.id)
+                                model.setProjectDefaultHost(shown.projectId, hostId: host.id)
                             } label: {
                                 if currentHostId.caseInsensitiveCompare(host.id) == .orderedSame {
                                     Label(host.displayName, systemImage: "checkmark")
@@ -1462,14 +1500,16 @@ private struct SessionCreationButtons: View {
                 Divider()
                 Menu("Fleet Actions") {
                     Button("Restart Idle Sessions") {
-                        model.restartIdleSessions(inProjectId: project.id)
+                        model.restartIdleSessions(inProjectId: shown.projectId)
                     }
                     Button("Mark All Sessions as Read") {
-                        model.markAllSessionsRead(inProjectId: project.id)
+                        model.markAllSessionsRead(inProjectId: shown.projectId)
                     }
                 }
                 Divider()
-                SSHHostsSettingsMenu(model: model)
+                SSHHostsSettingsMenu(
+                    model: model, autoDiscover: shown.autoDiscoverSSHHosts, manualHosts: shown.manualSSHHosts
+                )
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.caption2)
@@ -1820,6 +1860,7 @@ struct SessionRow: View, Equatable {
             && lhs.session.markedUnread == rhs.session.markedUnread
             && lhs.session.hasBackgroundWork == rhs.session.hasBackgroundWork
             && lhs.session.schedules == rhs.session.schedules
+            && lhs.session.inAutopilot == rhs.session.inAutopilot
     }
 
     var showsUnreadIndicator: Bool {
@@ -1854,6 +1895,7 @@ struct SessionRow: View, Equatable {
         if session.isUnread || showsUnreadIndicator { states.append("Unread") }
         if session.hasBackgroundWork { states.append("Background work active") }
         if !session.schedules.isEmpty { states.append("Scheduled work") }
+        if session.inAutopilot { states.append("Autopilot") }
         return states.joined(separator: ", ")
     }
 
@@ -1905,6 +1947,7 @@ struct SessionRow: View, Equatable {
                             || (session.memoryUsageBytes ?? 0) > 0
                             || showsBackgroundBadge
                             || !session.schedules.isEmpty
+                            || session.inAutopilot
                             || showsUnreadIndicator {
                             HStack(spacing: 6) {
                                 if showsRunningElapsed,
@@ -1916,6 +1959,7 @@ struct SessionRow: View, Equatable {
                                 }
                                 if showsBackgroundBadge { BackgroundWorkBadge() }
                                 if !session.schedules.isEmpty { ScheduleBadge(schedules: session.schedules) }
+                                if session.inAutopilot { AutopilotBadge() }
                                 if showsUnreadIndicator {
                                     UnreadBadge(isMarkedUnread: session.markedUnread)
                                 }

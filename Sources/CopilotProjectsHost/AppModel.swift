@@ -184,7 +184,7 @@ final class AppModel: ObservableObject {
                 return .failure("new-copilot-session requires a project, request id, and prompt",
                                 code: "bad-request")
             }
-            return Self.controlResponse(for: self.createLocalCopilotSession(
+            let outcome = self.createLocalCopilotSession(
                 requestId: requestId,
                 projectId: projectId,
                 title: request.title ?? "Copilot",
@@ -195,9 +195,16 @@ final class AppModel: ObservableObject {
                     RemoteModelSelection(
                         modelId: $0, reasoningEffort: request.reasoningEffort, contextTier: request.contextTier)
                 },
-                workingDirectory: request.cwd,
-                requiresWorktree: request.command == "new-copilot-session-in-worktree"
-            ))
+                promptTemplate: request.promptTemplate,
+                autopilot: request.autopilot == true
+            )
+            // A template that cannot be used is refused as any bad request is; the store says why.
+            if outcome == .badRequest, SessionInputValidation.isValidPrompt(prompt), let name = request.promptTemplate,
+               case .failure(let refusal) = PromptTemplates.prompt(
+                   named: name, goal: prompt, in: PromptTemplates.load(from: self.defaults)) {
+                return .failure(refusal.message, code: "bad-request")
+            }
+            return Self.controlResponse(for: outcome)
         },
         closeSession: { [unowned self] request in
             Self.controlResponse(for: self.closeAutomationSession(
@@ -330,11 +337,12 @@ final class AppModel: ObservableObject {
         let createdAt: Date
     }
     var sentPullRequestsPrompts: [UUID: SentPullRequestsPrompt] = [:]
-    /// The Copilot session each captured launch resumes, and the model each starts
-    /// with, by tab. Launches are captured only when `remoteSessionLauncher` is set,
-    /// in tests.
+    /// The Copilot session each captured launch resumes, the model each starts
+    /// with, and the tabs started in autopilot. Launches are captured only when
+    /// `remoteSessionLauncher` is set, in tests.
     private(set) var capturedResumeLaunches: [String: String] = [:]
     private(set) var capturedLaunchModels: [String: RemoteModelSelection] = [:]
+    private(set) var capturedAutopilotLaunches: Set<String> = []
     var stateLoadFailure: String?
     var didFailToLoadWorkspaceState = false
     /// Only a cleanly loaded state file lists every tab that may still own files;
@@ -1014,8 +1022,8 @@ final class AppModel: ObservableObject {
         copilotExecutable: String? = nil,
         launchCopilotInitialPrompt: String? = nil,
         launchCopilotModel: RemoteModelSelection? = nil,
-        resumeCopilotSessionId: String? = nil,
-        requiresWorktree: Bool = false
+        launchCopilotAutopilot: Bool = false,
+        resumeCopilotSessionId: String? = nil
     ) -> TerminalController? {
         if let c = controllers[sessionId] { return c }
         guard !isTerminating else { return nil }
@@ -1044,10 +1052,10 @@ final class AppModel: ObservableObject {
             launchCopilotExecutable: copilotExecutable,
             launchCopilotInitialPrompt: launchCopilotInitialPrompt,
             launchCopilotModel: launchCopilotModel ?? (copilotExecutable == nil ? nil : savedCopilotModel()),
+            launchCopilotAutopilot: launchCopilotAutopilot,
             remoteHost: resolvedRemoteHost(for: session),
             remoteWrapperExecutable: remoteWrapperExecutable(),
-            kittyImageDiskStore: kittyImageDiskStore,
-            requiresWorktree: requiresWorktree
+            kittyImageDiskStore: kittyImageDiskStore
         )
         c.onTitle = { [weak self] title in self?.updateTitle(sessionId: sessionId, title: title) }
         c.onDirectory = { [weak self] dir in self?.updateCwd(sessionId: sessionId, dir: dir) }
@@ -1152,7 +1160,7 @@ final class AppModel: ObservableObject {
 
     /// True while the menu bar is open. A publish then rebuilds every menu and closes
     /// the open submenu, so what was judged as it opened stands until it closes.
-    private var mainMenuIsOpen = false
+    private var mainMenuIsOpen = false { didSet { MenuDiagnostics.held = mainMenuIsOpen } }
 
     /// The menu bar opened or closed. Either way its values are judged now.
     func mainMenuTracking(_ tracking: Bool) {
@@ -1502,13 +1510,16 @@ final class AppModel: ObservableObject {
                 }
                 let composer = CopilotPromptComposer(
                     availableHosts: hosts,
-                    selectedHostId: initialHostId
+                    selectedHostId: initialHostId,
+                    promptTemplates: PromptTemplates.load(from: defaults)
                 )
                 let outcome = composer.run { prompt in
                     try self.addCopilotSession(
                         toProjectId: pid,
                         initialPrompt: prompt,
-                        hostId: composer.selectedHostId
+                        hostId: composer.selectedHostId,
+                        promptTemplate: composer.selectedPromptTemplate?.name,
+                        autopilot: composer.startsInAutopilot
                     )
                 }
                 if outcome == .newTerminal, !isTerminating {
@@ -1540,7 +1551,9 @@ final class AppModel: ObservableObject {
     func addCopilotSession(
         toProjectId pid: String,
         initialPrompt: String? = nil,
-        hostId: String? = nil
+        hostId: String? = nil,
+        promptTemplate: String? = nil,
+        autopilot: Bool = false
     ) throws -> String {
         // Revalidate after the composer: its modal run loop permits project changes.
         let executable = try copilotSessionExecutable(toProjectId: pid, hostId: hostId)
@@ -1564,6 +1577,13 @@ final class AppModel: ObservableObject {
         let prompt = initialPrompt?
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
+        // The session shows the prompt it was given; its template goes to Copilot with it.
+        var launchPrompt = prompt
+        if let promptTemplate, let prompt {
+            launchPrompt = try PromptTemplates.prompt(
+                named: promptTemplate, goal: prompt, in: PromptTemplates.load(from: defaults)
+            ).get()
+        }
         let sessionHostId = resolvedHost.isLocal ? nil : resolvedHost.id
         let session = Session(
             title: "Copilot",
@@ -1576,7 +1596,7 @@ final class AppModel: ObservableObject {
         projects[pi].selectedSessionId = session.id
         // No modal or suspension between appending and creating the launch controller:
         // a view update must not lazily create a plain shell for this tab.
-        launchSession(session.id, executable: executable, initialPrompt: prompt)
+        launchSession(session.id, executable: executable, initialPrompt: launchPrompt, autopilot: autopilot)
         if remoteSessionLauncher == nil, controllers[session.id]?.terminalView.process?.running != true {
             controllers[session.id] = nil
             projects[pi].sessions.removeAll { $0.id == session.id }
@@ -1881,12 +1901,13 @@ final class AppModel: ObservableObject {
         resumeRecordedSession: Bool = true,
         resumeCopilotSessionId: String? = nil,
         model: RemoteModelSelection? = nil,
-        requiresWorktree: Bool = false
+        autopilot: Bool = false
     ) {
         if let remoteSessionLauncher {
             remoteSessionLauncher(sessionId, executable, initialPrompt)
             if let resumeCopilotSessionId { capturedResumeLaunches[sessionId] = resumeCopilotSessionId }
             if let model { capturedLaunchModels[sessionId] = model }
+            if autopilot { capturedAutopilotLaunches.insert(sessionId) }
         } else {
             controller(
                 for: sessionId,
@@ -1894,8 +1915,8 @@ final class AppModel: ObservableObject {
                 copilotExecutable: executable,
                 launchCopilotInitialPrompt: initialPrompt,
                 launchCopilotModel: model,
-                resumeCopilotSessionId: resumeCopilotSessionId,
-                requiresWorktree: requiresWorktree
+                launchCopilotAutopilot: autopilot,
+                resumeCopilotSessionId: resumeCopilotSessionId
             )
         }
     }
@@ -1918,6 +1939,28 @@ final class AppModel: ObservableObject {
             return
         }
         updated.save(to: defaults)
+    }
+
+    /// Edits the prompt template named `name`, or adds one when it is nil.
+    func editPromptTemplateInteractive(
+        named name: String?,
+        present: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
+    ) {
+        var templates = PromptTemplates.load(from: defaults)
+        let index = templates.firstIndex { $0.name == name }
+        guard name == nil || index != nil else { return }
+        let outcome = PromptTemplateEditor.runModal(
+            editing: index.map { templates[$0] },
+            problem: { PromptTemplates.problem(saving: $0, replacing: name, in: templates) },
+            present: present
+        )
+        switch (outcome, index) {
+        case (.saved(let template), let index?): templates[index] = template
+        case (.saved(let template), nil): templates.append(template)
+        case (.deleted, let index?): templates.remove(at: index)
+        default: return
+        }
+        PromptTemplates.save(templates, to: defaults)
     }
 
     func presentAlert(title: String, message: String) {

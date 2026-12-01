@@ -3309,42 +3309,6 @@ final class AppLogicTests: XCTestCase {
         XCTAssertFalse(joined.contains("--allow-all"))
     }
 
-    func testAssignedWorktreeLaunchDoesNotRunFromAnInvalidDirectory() throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", TerminalController.worktreeLaunchCommand(
-            "exit 0", cwd: "/dev/null/not a worktree"
-        )]
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        process.waitUntilExit()
-        XCTAssertNotEqual(process.terminationStatus, 0)
-    }
-
-    func testAssignedWorktreeLaunchEntersPhysicalDirectory() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let worktree = root.appendingPathComponent("O'Neil worktree")
-        let nested = worktree.appendingPathComponent("nested")
-        let link = root.appendingPathComponent("link")
-        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: nested)
-
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        process.arguments = ["-f", "-c", TerminalController.worktreeLaunchCommand(
-            "pwd -P", cwd: link.path + "/.."
-        )]
-        process.standardOutput = output
-        try process.run()
-        process.waitUntilExit()
-        XCTAssertEqual(process.terminationStatus, 0)
-        let actual = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            .trimmingCharacters(in: .newlines)
-        XCTAssertEqual(URL(fileURLWithPath: actual).resolvingSymlinksInPath(), worktree.resolvingSymlinksInPath())
-    }
-
     func testSessionEnvironmentStripsLeakedCopilotVars() {
         // When the app is launched from a Copilot session these leak into its
         // environment; a spawned session's copilot must not inherit them or its
@@ -5790,9 +5754,7 @@ final class AppLogicTests: XCTestCase {
         XCTAssertFalse(try String(contentsOf: root.appendingPathComponent("state.json"), encoding: .utf8)
             .contains("SHOULD_NOT_EXIST"))
 
-        var retry = request(title: "A later title")
-        retry.cwd = root.path
-        let replay = model.handle(retry)
+        let replay = model.handle(request(title: "A later title"))
         XCTAssertEqual(replay.code, "existing")
         XCTAssertEqual(replay.text, requestId.uuidString)
         XCTAssertEqual(model.handle(request(prompt: "a different prompt")).code, "conflict")
@@ -5826,45 +5788,6 @@ final class AppLogicTests: XCTestCase {
         XCTAssertEqual(restarted.handle(request()).code, "gone")
         XCTAssertEqual(restarted.handle(request(prompt: "a different prompt")).code, "conflict")
         XCTAssertEqual(launches.count, 2)
-
-        // A local session inherits the caller's directory; an unusable one keeps the default.
-        let worktree = root.appendingPathComponent("worktree")
-        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
-        let missing = root.appendingPathComponent("missing").path
-        let inaccessible = root.appendingPathComponent("inaccessible")
-        try FileManager.default.createDirectory(at: inaccessible, withIntermediateDirectories: false)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: inaccessible.path)
-        for (cwd, expected) in [(worktree.path, worktree.path), (missing, repos.path),
-                                (inaccessible.path, repos.path), ("/", repos.path)] {
-            var inherited = request(id: UUID())
-            inherited.cwd = cwd
-            XCTAssertEqual(restarted.handle(inherited).code, "created")
-            XCTAssertEqual(restarted.project("p1")?.sessions.last?.cwd, expected)
-        }
-
-        var assigned = request(id: UUID())
-        assigned.command = "new-copilot-session-in-worktree"
-        assigned.cwd = worktree.path
-        XCTAssertEqual(restarted.handle(assigned).code, "created")
-        XCTAssertEqual(restarted.project("p1")?.sessions.last?.cwd, worktree.path)
-        let launchCount = launches.count
-        try FileManager.default.removeItem(at: worktree)
-        XCTAssertEqual(restarted.handle(assigned).code, "existing")
-        assigned.cwd = repos.path
-        XCTAssertEqual(restarted.handle(assigned).code, "conflict")
-        assigned.cwd = nil
-        assigned.command = "new-copilot-session"
-        XCTAssertEqual(restarted.handle(assigned).code, "conflict")
-        assigned.command = "new-copilot-session-in-worktree"
-        assigned.requestId = requestId.uuidString
-        assigned.cwd = repos.path
-        XCTAssertEqual(restarted.handle(assigned).code, "conflict")
-        assigned.requestId = UUID().uuidString
-        for bad in [missing, inaccessible.path, "relative/worktree", "/", ""] {
-            assigned.cwd = bad
-            XCTAssertEqual(restarted.handle(assigned).code, "invalid")
-        }
-        XCTAssertEqual(launches.count, launchCount)
     }
 
     @MainActor
@@ -8067,7 +7990,6 @@ final class AppLogicTests: XCTestCase {
         var environment = ProcessInfo.processInfo.environment
         environment["COPILOT_PROJECTS_SOCKET"] = socketPath
         environment["COPILOT_PROJECTS_SESSION"] = "calling-session"
-        environment["SSH_CONNECTION"] = nil
         let promptFile = root.appendingPathComponent("prompt.md")
         let prompt = "Review https://github.com/o/r/pull/1\n-- literal --flag text\n"
         try Data(prompt.utf8).write(to: promptFile)
@@ -8086,11 +8008,6 @@ final class AppLogicTests: XCTestCase {
         XCTAssertEqual(received.last?.title, "Review o/r#1")
         XCTAssertNil(received.last?.sessionId)
         XCTAssertEqual(received.last?.parentSessionId, "calling-session")
-        XCTAssertEqual(received.last?.cwd, FileManager.default.currentDirectoryPath)
-        var sshEnvironment = environment
-        sshEnvironment["SSH_CONNECTION"] = "ssh connection"
-        XCTAssertEqual(CLIMain.run(valid, environment: sshEnvironment), 0)
-        XCTAssertNil(received.last?.cwd)
 
         XCTAssertEqual(
             CLIMain.run(valid + ["--parent-session", "  explicit-parent  "], environment: environment),
